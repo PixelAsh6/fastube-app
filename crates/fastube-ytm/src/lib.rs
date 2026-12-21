@@ -41,11 +41,17 @@ mod context;
 mod error;
 mod nav;
 mod parsers;
+mod search;
 mod streams;
 mod types;
+mod web;
 
 pub use auth::BrowserAuth;
 pub use client::{YTMusicClient, YTMusicClientBuilder};
 pub use error::{Error, Result};
+pub use search::{
+    SearchCard, SearchResult, Suggestion, parse_search, parse_suggestions, search, suggestions,
+};
 pub use streams::{Stream, Want, audio_formats, audio_stream, pick_audio, player};
 pub use types::*;
+pub use web::WebClient;

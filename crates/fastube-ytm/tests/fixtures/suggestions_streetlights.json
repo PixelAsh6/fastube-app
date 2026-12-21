@@ -1,0 +1,288 @@
+{
+  "contents": [
+    {
+      "searchSuggestionsSectionRenderer": {
+        "contents": [
+          {
+            "searchSuggestionRenderer": {
+              "icon": {
+                "iconType": "SEARCH"
+              },
+              "navigationEndpoint": {
+                "clickTrackingParams": "CAsQpWEYASITCILakrCb5ZgDFaSe9Acdb0gonsoBBEO7s4s=",
+                "searchEndpoint": {
+                  "query": "lil used streetlights"
+                }
+              },
+              "suggestion": {
+                "runs": [
+                  {
+                    "text": "lil used "
+                  },
+                  {
+                    "bold": true,
+                    "text": "streetlights"
+                  }
+                ]
+              },
+              "trackingParams": "CAsQpWEYASITCILakrCb5ZgDFaSe9Acdb0gong=="
+            }
+          },
+          {
+            "searchSuggestionRenderer": {
+              "icon": {
+                "iconType": "SEARCH"
+              },
+              "navigationEndpoint": {
+                "clickTrackingParams": "CAoQpWEYAiITCILakrCb5ZgDFaSe9Acdb0gonsoBBEO7s4s=",
+                "searchEndpoint": {
+                  "query": "street lights"
+                }
+              },
+              "suggestion": {
+                "runs": [
+                  {
+                    "text": "street lights"
+                  }
+                ]
+              },
+              "trackingParams": "CAoQpWEYAiITCILakrCb5ZgDFaSe9Acdb0gong=="
+            }
+          },
+          {
+            "searchSuggestionRenderer": {
+              "icon": {
+                "iconType": "SEARCH"
+              },
+              "navigationEndpoint": {
+                "clickTrackingParams": "CAkQpWEYAyITCILakrCb5ZgDFaSe9Acdb0gonsoBBEO7s4s=",
+                "searchEndpoint": {
+                  "query": "streetlights lil used"
+                }
+              },
+              "suggestion": {
+                "runs": [
+                  {
+                    "bold": true,
+                    "text": "streetlights"
+                  },
+                  {
+                    "text": " lil used"
+                  }
+                ]
+              },
+              "trackingParams": "CAkQpWEYAyITCILakrCb5ZgDFaSe9Acdb0gong=="
+            }
+          },
+          {
+            "searchSuggestionRenderer": {
+              "icon": {
+                "iconType": "SEARCH"
+              },
+              "navigationEndpoint": {
+                "clickTrackingParams": "CAgQpWEYBCITCILakrCb5ZgDFaSe9Acdb0gonsoBBEO7s4s=",
+                "searchEndpoint": {
+                  "query": "streetlights elevation rhythm"
+                }
+              },
+              "suggestion": {
+                "runs": [
+                  {
+                    "bold": true,
+                    "text": "streetlights"
+                  },
+                  {
+                    "text": " elevation rhythm"
+                  }
+                ]
+              },
+              "trackingParams": "CAgQpWEYBCITCILakrCb5ZgDFaSe9Acdb0gong=="
+            }
+          },
+          {
+            "searchSuggestionRenderer": {
+              "icon": {
+                "iconType": "SEARCH"
+              },
+              "navigationEndpoint": {
+                "clickTrackingParams": "CAcQpWEYBSITCILakrCb5ZgDFaSe9Acdb0gonsoBBEO7s4s=",
+                "searchEndpoint": {
+                  "query": "street lights piano"
+                }
+              },
+              "suggestion": {
+                "runs": [
+                  {
+                    "text": "street lights"
+                  },
+                  {
+                    "text": " piano"
+                  }
+                ]
+              },
+              "trackingParams": "CAcQpWEYBSITCILakrCb5ZgDFaSe9Acdb0gong=="
+            }
+          },
+          {
+            "searchSuggestionRenderer": {
+              "icon": {
+                "iconType": "SEARCH"
+              },
+              "navigationEndpoint": {
+                "clickTrackingParams": "CAYQpWEYBiITCILakrCb5ZgDFaSe9Acdb0gonsoBBEO7s4s=",
+                "searchEndpoint": {
+                  "query": "streetlights bible"
+                }
+              },
+              "suggestion": {
+                "runs": [
+                  {
+                    "bold": true,
+                    "text": "streetlights"
+                  },
+                  {
+                    "text": " bible"
+                  }
+                ]
+              },
+              "trackingParams": "CAYQpWEYBiITCILakrCb5ZgDFaSe9Acdb0gong=="
+            }
+          },
+          {
+            "searchSuggestionRenderer": {
+              "icon": {
+                "iconType": "SEARCH"
+              },
+              "navigationEndpoint": {
+                "clickTrackingParams": "CAUQpWEYByITCILakrCb5ZgDFaSe9Acdb0gonsoBBEO7s4s=",
+                "searchEndpoint": {
+                  "query": "street lights romans"
+                }
+              },
+              "suggestion": {
+                "runs": [
+                  {
+                    "text": "street lights"
+                  },
+                  {
+                    "text": " romans"
+                  }
+                ]
+              },
+              "trackingParams": "CAUQpWEYByITCILakrCb5ZgDFaSe9Acdb0gong=="
+            }
+          },
+          {
+            "searchSuggestionRenderer": {
+              "icon": {
+                "iconType": "SEARCH"
+              },
+              "navigationEndpoint": {
+                "clickTrackingParams": "CAQQpWEYCCITCILakrCb5ZgDFaSe9Acdb0gonsoBBEO7s4s=",
+                "searchEndpoint": {
+                  "query": "streetlights people"
+                }
+              },
+              "suggestion": {
+                "runs": [
+                  {
+                    "bold": true,
+                    "text": "streetlights"
+                  },
+                  {
+                    "text": " people"
+                  }
+                ]
+              },
+              "trackingParams": "CAQQpWEYCCITCILakrCb5ZgDFaSe9Acdb0gong=="
+            }
+          },
+          {
+            "searchSuggestionRenderer": {
+              "icon": {
+                "iconType": "SEARCH"
+              },
+              "navigationEndpoint": {
+                "clickTrackingParams": "CAMQpWEYCSITCILakrCb5ZgDFaSe9Acdb0gonsoBBEO7s4s=",
+                "searchEndpoint": {
+                  "query": "street lights flashing hardtekk"
+                }
+              },
+              "suggestion": {
+                "runs": [
+                  {
+                    "text": "street lights"
+                  },
+                  {
+                    "text": " "
+                  },
+                  {
+                    "text": "flashing"
+                  },
+                  {
+                    "text": " hardtekk"
+                  }
+                ]
+              },
+              "trackingParams": "CAMQpWEYCSITCILakrCb5ZgDFaSe9Acdb0gong=="
+            }
+          },
+          {
+            "searchSuggestionRenderer": {
+              "icon": {
+                "iconType": "SEARCH"
+              },
+              "navigationEndpoint": {
+                "clickTrackingParams": "CAIQpWEYCiITCILakrCb5ZgDFaSe9Acdb0gonsoBBEO7s4s=",
+                "searchEndpoint": {
+                  "query": "street lights remember you"
+                }
+              },
+              "suggestion": {
+                "runs": [
+                  {
+                    "text": "street lights"
+                  },
+                  {
+                    "text": " remember you"
+                  }
+                ]
+              },
+              "trackingParams": "CAIQpWEYCiITCILakrCb5ZgDFaSe9Acdb0gong=="
+            }
+          },
+          {
+            "searchSuggestionRenderer": {
+              "icon": {
+                "iconType": "SEARCH"
+              },
+              "navigationEndpoint": {
+                "clickTrackingParams": "CAEQpWEYCyITCILakrCb5ZgDFaSe9Acdb0gonsoBBEO7s4s=",
+                "searchEndpoint": {
+                  "query": "street lights flashing"
+                }
+              },
+              "suggestion": {
+                "runs": [
+                  {
+                    "text": "street lights"
+                  },
+                  {
+                    "text": " "
+                  },
+                  {
+                    "text": "flashing"
+                  }
+                ]
+              },
+              "trackingParams": "CAEQpWEYCyITCILakrCb5ZgDFaSe9Acdb0gong=="
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "responseContext": {
+    "responseId": "IhMIgtqSsJvlmAMVpJ70Bx1vSCie"
+  }
+}

@@ -1,0 +1,281 @@
+//! Search and search suggestions over the WEB_REMIX endpoints, parsed from
+//! the generic music shelf renderers.
+
+use serde_json::Value;
+
+use crate::error::{Error, Result};
+use crate::web::WebClient;
+
+/// One card from a search shelf (song, video, album, artist or playlist).
+#[derive(Clone, Debug, Default)]
+pub struct SearchCard {
+    pub title: String,
+    pub subtitle: String,
+    pub video_id: Option<String>,
+    pub browse_id: Option<String>,
+    pub playlist_id: Option<String>,
+    pub thumbnail: Option<String>,
+}
+
+/// Everything a plain search returned, grouped by the shelf titles YouTube
+/// Music sends (localized names are matched loosely: "Songs", "Videos",
+/// "Albums", "Artists", "Playlists", plus the top-result card shelf).
+#[derive(Clone, Debug, Default)]
+pub struct SearchResult {
+    pub top: Option<SearchCard>,
+    pub songs: Vec<SearchCard>,
+    pub videos: Vec<SearchCard>,
+    pub albums: Vec<SearchCard>,
+    pub artists: Vec<SearchCard>,
+    pub playlists: Vec<SearchCard>,
+}
+
+fn runs_text(column: &Value) -> String {
+    column["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"]
+        .as_array()
+        .map(|runs| {
+            runs.iter()
+                .filter_map(|r| r["text"].as_str())
+                .collect::<String>()
+        })
+        .unwrap_or_default()
+}
+
+fn card_id(item: &Value) -> (Option<String>, Option<String>, Option<String>) {
+    let endpoint = &item["flexColumns"][0]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"]
+        [0]["navigationEndpoint"];
+    let video_id = endpoint["watchEndpoint"]["videoId"]
+        .as_str()
+        .map(str::to_owned);
+    let browse_id = endpoint["browseEndpoint"]["browseId"]
+        .as_str()
+        .map(str::to_owned);
+    let playlist_id = endpoint["watchPlaylistEndpoint"]["playlistId"]
+        .as_str()
+        .map(str::to_owned);
+    (video_id, browse_id, playlist_id)
+}
+
+fn card_thumbnail(item: &Value) -> Option<String> {
+    item["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]
+        .as_array()
+        .and_then(|t| t.last())
+        .and_then(|t| t["url"].as_str())
+        .map(str::to_owned)
+}
+
+fn card_from_item(item: &Value) -> Option<SearchCard> {
+    let columns = item["flexColumns"].as_array()?;
+    if columns.is_empty() {
+        return None;
+    }
+    let title = runs_text(&columns[0]);
+    if title.is_empty() {
+        return None;
+    }
+    let subtitle = columns
+        .iter()
+        .skip(1)
+        .map(runs_text)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let (video_id, browse_id, playlist_id) = card_id(item);
+    Some(SearchCard {
+        title,
+        subtitle,
+        video_id,
+        browse_id,
+        playlist_id,
+        thumbnail: card_thumbnail(item),
+    })
+}
+
+fn card_from_top(item: &Value) -> Option<SearchCard> {
+    // musicCardShelfRenderer keeps title and subtitle one level deeper.
+    let title = item["title"]["runs"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    if title.is_empty() {
+        return None;
+    }
+    let subtitle = item["subtitle"]["runs"]
+        .as_array()
+        .map(|runs| {
+            runs.iter()
+                .filter_map(|r| r["text"].as_str())
+                .collect::<String>()
+        })
+        .unwrap_or_default();
+    let endpoint = &item["title"]["runs"][0]["navigationEndpoint"];
+    let video_id = endpoint["watchEndpoint"]["videoId"]
+        .as_str()
+        .map(str::to_owned);
+    let browse_id = endpoint["browseEndpoint"]["browseId"]
+        .as_str()
+        .map(str::to_owned);
+    let playlist_id = endpoint["watchPlaylistEndpoint"]["playlistId"]
+        .as_str()
+        .map(str::to_owned);
+    let thumbnail = item["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]
+        .as_array()
+        .and_then(|t| t.last())
+        .and_then(|t| t["url"].as_str())
+        .map(str::to_owned);
+    Some(SearchCard {
+        title,
+        subtitle,
+        video_id,
+        browse_id,
+        playlist_id,
+        thumbnail,
+    })
+}
+
+/// Which result group a card belongs to, judged by the subtitle prefix
+/// ("Song • artist", "Album • ...", "Artist • ...", "Video • ...",
+/// "Playlist • ...", "Single/EP • ..."). The current search layout puts
+/// untitled groups and loose itemSections in the response, so shelf titles
+/// cannot be trusted; the card's own subtitle is stable.
+fn classify(subtitle: &str) -> Option<&'static str> {
+    let kind = subtitle
+        .split("•")
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if kind.is_empty() {
+        return None;
+    }
+    if kind.starts_with("song") || kind.starts_with("track") {
+        Some("songs")
+    } else if kind.starts_with("video") {
+        Some("videos")
+    } else if kind.starts_with("album") || kind.starts_with("single") || kind.starts_with("ep") {
+        Some("albums")
+    } else if kind.starts_with("artist") || kind.starts_with("profile") {
+        Some("artists")
+    } else if kind.starts_with("playlist") || kind.starts_with("radio") {
+        Some("playlists")
+    } else {
+        None
+    }
+}
+
+fn push_card(card: SearchCard, out: &mut SearchResult) {
+    match classify(&card.subtitle) {
+        Some("songs") => out.songs.push(card),
+        Some("videos") => out.videos.push(card),
+        Some("albums") => out.albums.push(card),
+        Some("artists") => out.artists.push(card),
+        Some("playlists") => out.playlists.push(card),
+        _ => {
+            if out.top.is_none() && !card.title.is_empty() {
+                // unclassifiable first cards become the top result
+                out.top = Some(card);
+            }
+        }
+    }
+}
+
+/// Parse a search response body into grouped results.
+pub fn parse_search(body: &Value) -> SearchResult {
+    let mut out = SearchResult::default();
+    let sections = body["contents"]["tabbedSearchResultsRenderer"]["tabs"][0]["tabRenderer"]
+        ["content"]["sectionListRenderer"]["contents"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for section in sections {
+        if let Some(card) = card_from_top(&section["musicCardShelfRenderer"]) {
+            out.top = Some(card);
+            continue;
+        }
+        for item in section["musicShelfRenderer"]["contents"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+        {
+            if let Some(card) = card_from_item(&item) {
+                push_card(card, &mut out);
+            }
+        }
+        for inner in section["itemSectionRenderer"]["contents"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+        {
+            // itemSections wrap the renderer one level deeper
+            let renderer = if inner["musicResponsiveListItemRenderer"].is_object() {
+                &inner["musicResponsiveListItemRenderer"]
+            } else {
+                &inner
+            };
+            if let Some(card) = card_from_item(renderer) {
+                push_card(card, &mut out);
+            }
+        }
+    }
+    out
+}
+
+pub async fn search(client: &WebClient, query: &str) -> Result<SearchResult> {
+    if query.trim().is_empty() {
+        return Err(Error::InvalidInput("empty search query".into()));
+    }
+    let body = serde_json::json!({ "query": query });
+    let response = client.post("search", body).await?;
+    Ok(parse_search(&response))
+}
+
+/// One autocomplete suggestion; `video_id` is set when the suggestion is
+/// directly playable, `query` when it redirects to a search page.
+#[derive(Clone, Debug, Default)]
+pub struct Suggestion {
+    pub text: String,
+    pub video_id: Option<String>,
+    pub query: Option<String>,
+}
+
+pub fn parse_suggestions(body: &Value) -> Vec<Suggestion> {
+    let mut out = Vec::new();
+    for section in body["contents"].as_array().cloned().unwrap_or_default() {
+        for item in section["searchSuggestionsSectionRenderer"]["contents"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+        {
+            let s = &item["searchSuggestionRenderer"];
+            let text = s["suggestion"]["runs"]
+                .as_array()
+                .map(|runs| {
+                    runs.iter()
+                        .filter_map(|r| r["text"].as_str())
+                        .collect::<String>()
+                })
+                .unwrap_or_default();
+            if text.is_empty() {
+                continue;
+            }
+            let video_id = s["navigationEndpoint"]["watchEndpoint"]["videoId"]
+                .as_str()
+                .map(str::to_owned);
+            let query = s["navigationEndpoint"]["searchEndpoint"]["query"]
+                .as_str()
+                .map(str::to_owned);
+            out.push(Suggestion {
+                text,
+                video_id,
+                query,
+            });
+        }
+    }
+    out
+}
+
+pub async fn suggestions(client: &WebClient, input: &str) -> Result<Vec<Suggestion>> {
+    let body = serde_json::json!({ "input": input });
+    let response = client.post("music/get_search_suggestions", body).await?;
+    Ok(parse_suggestions(&response))
+}
