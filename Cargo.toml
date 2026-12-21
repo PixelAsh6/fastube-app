@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["spike", "crates/fastube-ytm"]
+members = ["spike", "crates/fastube-ytm", "crates/fastube-audio"]
 
 [workspace.package]
 edition = "2024"
