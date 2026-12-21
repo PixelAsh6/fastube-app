@@ -27,8 +27,10 @@ jobs:
         run: cargo deny check licenses
       - name: Build spike
         run: cargo build --release --locked -p fastube-spike
-      - name: Upload spike exe
+      - name: Upload spike exes
         uses: actions/upload-artifact@v4
         with:
           name: fastube-spike-windows
-          path: target/release/fastube-spike.exe
+          path: |
+            target/release/fastube-spike.exe
+            target/release/floor.exe
