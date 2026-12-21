@@ -1,0 +1,3 @@
+#!/bin/sh
+# FasTUBE pre-commit gate: secrets scan on staged changes.
+gitleaks protect --staged --redact -v

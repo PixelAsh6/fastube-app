@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --locked
+      - name: Licence check
+        uses: taiki-e/install-action@cargo-deny
+      - name: cargo deny
+        run: cargo deny check licenses
+      - name: Build spike
+        run: cargo build --release --locked -p fastube-spike
+      - name: Upload spike exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: fastube-spike-windows
+          path: target/release/fastube-spike.exe

@@ -1,0 +1,39 @@
+# Rust
+/target/
+**/*.rs.bk
+Cargo.lock.bak
+
+# Agent/config dirs and env: never committed (global gitignore also lists them)
+.claude/
+.ai/
+.opencode/
+.agents/
+.env
+.env.*
+
+# Markdown: repo keeps READMEs only (Rule 8.3.4)
+*.md
+!README.md
+!*/README.md
+!THIRD-PARTY-NOTICES.md
+
+# Internal work dirs
+progress/
+design/
+tools/
+question.md
+
+# Reference clones (behaviour reference only, GPL repos: no code may leave them)
+/_ref/
+
+# Android (later phases)
+android/.gradle/
+android/build/
+android/local.properties
+android/.idea/
+android/*.jks
+android/keystore.properties
+
+# OS junk
+Thumbs.db
+desktop.ini
