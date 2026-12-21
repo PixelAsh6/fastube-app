@@ -1,0 +1,13 @@
+# gitleaks configuration for FasTUBE.
+# The InnerTube "API key" is not a secret: it is the well-known public web
+# client key that every browser sends on every youtube.com request and that
+# every open-source YouTube client embeds. It grants no access on its own.
+# Everything else in the repo is scanned normally.
+[allowlist]
+description = "public InnerTube web client key (not a credential)"
+paths = [
+    '''crates/fastube-ytm/src/context\.rs''',
+]
+rules = [
+    "gcp-api-key",
+]
