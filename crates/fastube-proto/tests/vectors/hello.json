@@ -1,0 +1,11 @@
+{
+  "t": "hello",
+  "room": "jam-4f2a",
+  "key": "d06fbe19",
+  "device": {
+    "id": "dev-pc-1",
+    "name": "Laptop",
+    "kind": "pc"
+  },
+  "as_speaker": false
+}

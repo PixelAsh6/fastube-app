@@ -1,0 +1,5 @@
+{
+  "t": "reject",
+  "cmd_t": "seek",
+  "reason": "no control permission"
+}

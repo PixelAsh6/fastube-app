@@ -1,0 +1,26 @@
+{
+  "t": "state",
+  "state": {
+    "track": {
+      "video_id": "un6MNozSrwQ",
+      "title": "Some Song",
+      "artist": "Some Artist",
+      "duration_ms": 213000
+    },
+    "playing": true,
+    "position_ms": 41500,
+    "anchor_ms": 1766310720000,
+    "queue": [
+      {
+        "video_id": "abc123",
+        "title": "Next Song",
+        "artist": "Some Artist",
+        "duration_ms": 187000
+      }
+    ],
+    "shuffle": false,
+    "repeat": "off",
+    "mode": "all_listening",
+    "volume": 0.8
+  }
+}

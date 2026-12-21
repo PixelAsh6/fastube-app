@@ -1,0 +1,37 @@
+{
+  "t": "welcome",
+  "you": {
+    "id": "dev-pc-1",
+    "name": "Laptop",
+    "kind": "pc"
+  },
+  "members": [
+    {
+      "device": {
+        "id": "dev-host",
+        "name": "Desktop",
+        "kind": "pc"
+      },
+      "role": "host",
+      "perms": {
+        "control": false,
+        "add": false,
+        "pick": false
+      }
+    },
+    {
+      "device": {
+        "id": "dev-phone",
+        "name": "Phone",
+        "kind": "phone"
+      },
+      "role": "guest",
+      "perms": {
+        "control": true,
+        "add": true,
+        "pick": false
+      }
+    }
+  ],
+  "epoch": 7
+}

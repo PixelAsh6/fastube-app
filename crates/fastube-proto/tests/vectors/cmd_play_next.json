@@ -1,0 +1,12 @@
+{
+  "t": "cmd",
+  "cmd": {
+    "t": "play_next",
+    "track": {
+      "video_id": "xyz789",
+      "title": "Queued Song",
+      "artist": "Some Artist",
+      "duration_ms": 201000
+    }
+  }
+}

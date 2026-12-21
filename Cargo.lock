@@ -819,6 +819,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastube-proto"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fastube-spike"
 version = "0.1.0"
 dependencies = [

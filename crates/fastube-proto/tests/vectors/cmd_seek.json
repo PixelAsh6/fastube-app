@@ -1,0 +1,7 @@
+{
+  "t": "cmd",
+  "cmd": {
+    "t": "seek",
+    "position_ms": 63000
+  }
+}
