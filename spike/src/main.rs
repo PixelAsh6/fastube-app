@@ -103,10 +103,7 @@ fn split_syllables(word: &str) -> Vec<String> {
         cur.push(c);
         if vowels.contains(&c.to_ascii_lowercase()) {
             vowel_seen = true;
-        } else if vowel_seen && cur.chars().count() >= 2 {
-            out.push(std::mem::take(&mut cur));
-            vowel_seen = false;
-        } else if cur.chars().count() >= 4 {
+        } else if (vowel_seen && cur.chars().count() >= 2) || cur.chars().count() >= 4 {
             out.push(std::mem::take(&mut cur));
             vowel_seen = false;
         }
