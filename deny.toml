@@ -18,6 +18,9 @@ allow = [
     "MPL-2.0",
     "OFL-1.1",
     "Ubuntu-font-1.0",
+    # webpki-roots: permissive DATA licence for the bundled CA root store
+    # (redistribution allowed, no copyleft, no non-commercial clause).
+    "CDLA-Permissive-2.0",
 ]
 
 [bans]
