@@ -1,0 +1,21 @@
+[package]
+name = "fastube-relay"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "FasTUBE relay: one Durable Object per room, a dumb authenticated pipe between members"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+fastube-proto = { path = "../crates/fastube-proto" }
+worker = "0.9"
+worker-macros = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wasm-bindgen-futures = "0.4"
+futures-util = "0.3"

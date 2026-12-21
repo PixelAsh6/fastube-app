@@ -37,3 +37,10 @@ android/keystore.properties
 # OS junk
 Thumbs.db
 desktop.ini
+
+# Relay worker (own workspace, wasm target)
+relay/target/
+relay/build/
+relay/devtest/
+relay/wrangler.local.toml
+relay/.wrangler/
