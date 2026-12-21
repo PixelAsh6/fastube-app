@@ -129,6 +129,7 @@ fn vectors_conform() {
             cmd: Command::Seek {
                 position_ms: 63_000,
             },
+            from: Some("dev-phone".into()),
         },
     );
     check(
@@ -137,12 +138,14 @@ fn vectors_conform() {
             cmd: Command::PlayNext {
                 track: track("xyz789", "Queued Song", 201_000),
             },
+            from: Some("dev-phone".into()),
         },
     );
     check(
         "cmd_volume",
         &Frame::Cmd {
             cmd: Command::Volume { value: 0.35 },
+            from: Some("dev-phone".into()),
         },
     );
     check(
@@ -151,6 +154,7 @@ fn vectors_conform() {
             cmd: Command::SetMode {
                 mode: RoomMode::ControlOnly,
             },
+            from: Some("dev-host".into()),
         },
     );
     check(
@@ -158,6 +162,7 @@ fn vectors_conform() {
         &Frame::Reject {
             cmd_t: "seek".into(),
             reason: "no control permission".into(),
+            to: Some("dev-phone".into()),
         },
     );
     check(

@@ -243,14 +243,21 @@ pub enum Frame {
     State {
         state: RoomState,
     },
-    /// Any member -> host: a command to execute.
+    /// Any member -> host: a command to execute. The relay fills `from`
+    /// with the sending device id when routing; the host uses it to check
+    /// that device's permissions.
     Cmd {
         cmd: Command,
+        #[serde(default)]
+        from: Option<String>,
     },
-    /// Command rejected (bad perms, stale epoch, unknown device).
+    /// Command rejected (bad perms, stale epoch, unknown device). `to` is
+    /// the device the rejection addresses; the relay routes on it.
     Reject {
         cmd_t: String,
         reason: String,
+        #[serde(default)]
+        to: Option<String>,
     },
     Ping(Ping),
     Pong(Pong),
@@ -270,6 +277,7 @@ mod tests {
     fn frame_roundtrips_with_type_tag() {
         let f = Frame::Cmd {
             cmd: Command::Seek { position_ms: 42000 },
+            from: None,
         };
         let s = serde_json::to_string(&f).unwrap();
         assert!(s.contains(r#""t":"cmd""#), "{s}");

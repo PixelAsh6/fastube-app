@@ -3,5 +3,6 @@
   "cmd": {
     "t": "set_mode",
     "mode": "control_only"
-  }
+  },
+  "from": "dev-host"
 }

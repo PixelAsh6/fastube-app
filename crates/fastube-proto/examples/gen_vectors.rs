@@ -113,6 +113,7 @@ fn main() {
                 cmd: Command::Seek {
                     position_ms: 63_000,
                 },
+                from: Some("dev-phone".into()),
             },
         ),
         (
@@ -121,12 +122,14 @@ fn main() {
                 cmd: Command::PlayNext {
                     track: track("xyz789", "Queued Song", 201_000),
                 },
+                from: Some("dev-phone".into()),
             },
         ),
         (
             "cmd_volume",
             Frame::Cmd {
                 cmd: Command::Volume { value: 0.35 },
+                from: Some("dev-phone".into()),
             },
         ),
         (
@@ -135,6 +138,7 @@ fn main() {
                 cmd: Command::SetMode {
                     mode: RoomMode::ControlOnly,
                 },
+                from: Some("dev-host".into()),
             },
         ),
         (
@@ -142,6 +146,7 @@ fn main() {
             Frame::Reject {
                 cmd_t: "seek".into(),
                 reason: "no control permission".into(),
+                to: Some("dev-phone".into()),
             },
         ),
         (
