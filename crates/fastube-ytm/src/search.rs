@@ -145,21 +145,13 @@ fn classify(subtitle: &str) -> Option<&'static str> {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    if kind.is_empty() {
-        return None;
-    }
-    if kind.starts_with("song") || kind.starts_with("track") {
-        Some("songs")
-    } else if kind.starts_with("video") {
-        Some("videos")
-    } else if kind.starts_with("album") || kind.starts_with("single") || kind.starts_with("ep") {
-        Some("albums")
-    } else if kind.starts_with("artist") || kind.starts_with("profile") {
-        Some("artists")
-    } else if kind.starts_with("playlist") || kind.starts_with("radio") {
-        Some("playlists")
-    } else {
-        None
+    match kind.as_str() {
+        "song" | "track" => Some("songs"),
+        "video" => Some("videos"),
+        "album" | "single" | "ep" => Some("albums"),
+        "artist" | "profile" => Some("artists"),
+        "playlist" | "radio" => Some("playlists"),
+        _ => None,
     }
 }
 
