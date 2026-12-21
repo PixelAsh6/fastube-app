@@ -78,13 +78,13 @@ pub async fn player(http: &reqwest::Client, video_id: &str) -> Result<Value> {
         .error_for_status()
         .map_err(Error::Http)?;
     let value: Value = resp.json().await.map_err(Error::Http)?;
-    if let Some(status) = value["playabilityStatus"]["status"].as_str() {
-        if status != "OK" {
-            return Err(Error::Protocol(format!(
-                "playabilityStatus {status}: {}",
-                value["playabilityStatus"]["reason"].as_str().unwrap_or("?")
-            )));
-        }
+    if let Some(status) = value["playabilityStatus"]["status"].as_str()
+        && status != "OK"
+    {
+        return Err(Error::Protocol(format!(
+            "playabilityStatus {status}: {}",
+            value["playabilityStatus"]["reason"].as_str().unwrap_or("?")
+        )));
     }
     Ok(value)
 }
