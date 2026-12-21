@@ -5,6 +5,7 @@ members = [
     "crates/fastube-ytm",
     "crates/fastube-audio",
     "crates/fastube-proto",
+    "crates/fastube-sync",
 ]
 
 [workspace.package]
