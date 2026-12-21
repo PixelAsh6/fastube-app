@@ -36,6 +36,7 @@ macro_rules! path {
 }
 
 mod auth;
+mod browse;
 mod client;
 mod context;
 mod error;
@@ -47,10 +48,12 @@ mod types;
 mod web;
 
 pub use auth::BrowserAuth;
+pub use browse::{AlbumPage, QueueItem, Shelf, album, home, next, parse_album, playlist};
 pub use client::{YTMusicClient, YTMusicClientBuilder};
 pub use error::{Error, Result};
 pub use search::{
-    SearchCard, SearchResult, Suggestion, parse_search, parse_suggestions, search, suggestions,
+    SearchCard, SearchResult, Suggestion, card_from_any, parse_search, parse_suggestions, search,
+    suggestions,
 };
 pub use streams::{Stream, Want, audio_formats, audio_stream, pick_audio, player};
 pub use types::*;

@@ -39,6 +39,40 @@ async fn main() -> fastube_ytm::Result<()> {
                 .await?;
             ("home".to_string(), r)
         }
+        "album" => {
+            let r = client
+                .post("browse", serde_json::json!({ "browseId": arg }))
+                .await?;
+            (format!("album_{arg}"), r)
+        }
+        "artist" => {
+            let r = client
+                .post(
+                    "browse",
+                    serde_json::json!({ "browseId": arg, "filter": "song" }),
+                )
+                .await?;
+            (format!("artist_{arg}"), r)
+        }
+        "playlist" => {
+            let browse = if arg.starts_with("VL") {
+                arg.clone()
+            } else {
+                format!("VL{arg}")
+            };
+            let r = client
+                .post("browse", serde_json::json!({ "browseId": browse }))
+                .await?;
+            (format!("playlist_{arg}"), r)
+        }
+        "next" => {
+            let http = reqwest::Client::new();
+            let _ = http;
+            let r = client
+                .post("next", serde_json::json!({ "videoId": arg }))
+                .await?;
+            (format!("next_{arg}"), r)
+        }
         other => {
             eprintln!("unknown or auth-gated kind: {other} (library/history need cookies)");
             std::process::exit(2);

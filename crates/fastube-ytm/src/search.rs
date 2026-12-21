@@ -64,6 +64,67 @@ fn card_thumbnail(item: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Build a card from whichever renderer shape is present: a responsive list
+/// item (search/list pages), a two-row item (carousel shelves), or a card
+/// shelf header.
+pub fn card_from_any(renderer: &Value) -> Option<SearchCard> {
+    if renderer["flexColumns"].is_array() {
+        return card_from_item(renderer);
+    }
+    if renderer["title"].is_object() {
+        // two-row items keep their navigation at the item level, card shelf
+        // titles keep it inside the title run
+        let endpoint = if renderer["navigationEndpoint"].is_object() {
+            &renderer["navigationEndpoint"]
+        } else {
+            &renderer["title"]["runs"][0]["navigationEndpoint"]
+        };
+        let title = renderer["title"]["runs"]
+            .as_array()
+            .map(|runs| {
+                runs.iter()
+                    .filter_map(|r| r["text"].as_str())
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+        if title.is_empty() {
+            return None;
+        }
+        let subtitle = renderer["subtitle"]["runs"]
+            .as_array()
+            .map(|runs| {
+                runs.iter()
+                    .filter_map(|r| r["text"].as_str())
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+        let playlist_id = endpoint["watchPlaylistEndpoint"]["playlistId"]
+            .as_str()
+            .map(str::to_owned);
+        let browse_id = endpoint["browseEndpoint"]["browseId"]
+            .as_str()
+            .map(str::to_owned);
+        let video_id = endpoint["watchEndpoint"]["videoId"]
+            .as_str()
+            .map(str::to_owned);
+        let thumbnail =
+            renderer["thumbnailRenderer"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]
+                .as_array()
+                .and_then(|t| t.last())
+                .and_then(|t| t["url"].as_str())
+                .map(str::to_owned);
+        return Some(SearchCard {
+            title,
+            subtitle,
+            video_id,
+            browse_id,
+            playlist_id,
+            thumbnail,
+        });
+    }
+    None
+}
+
 fn card_from_item(item: &Value) -> Option<SearchCard> {
     let columns = item["flexColumns"].as_array()?;
     if columns.is_empty() {
