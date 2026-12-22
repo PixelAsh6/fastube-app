@@ -1,0 +1,15 @@
+[package]
+name = "fastube-app"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "FasTUBE Windows app: egui shell over the ytm, audio and sync crates"
+publish = false
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"] }
+egui_glow = { version = "0.38", default-features = false }
+fastube-ytm = { path = "../fastube-ytm" }
+fastube-audio = { path = "../fastube-audio" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "gzip", "rustls-tls"] }
