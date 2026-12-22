@@ -50,7 +50,7 @@ mod web;
 
 pub use artist::{ArtistPage, artist, parse_artist};
 pub use auth::BrowserAuth;
-pub use browse::{AlbumPage, QueueItem, Shelf, album, home, next, parse_album, playlist};
+pub use browse::{AlbumPage, QueueItem, Shelf, album, history, home, next, parse_album, playlist};
 pub use client::{YTMusicClient, YTMusicClientBuilder};
 pub use error::{Error, Result};
 pub use search::{

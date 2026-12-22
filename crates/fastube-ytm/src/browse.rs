@@ -131,6 +131,14 @@ pub async fn home(client: &WebClient) -> Result<Vec<Shelf>> {
     Ok(section_shelves(&body))
 }
 
+/// The account's listen history (requires cookies), same shelf shape as home.
+pub async fn history(client: &WebClient) -> Result<Vec<Shelf>> {
+    let body = client
+        .post("browse", json!({ "browseId": "FEmusic_history" }))
+        .await?;
+    Ok(section_shelves(&body))
+}
+
 /// An album page: header metadata plus the track list.
 #[derive(Clone, Debug, Default)]
 pub struct AlbumPage {

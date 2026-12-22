@@ -4,13 +4,13 @@
 
 use std::path::PathBuf;
 
-use fastube_ytm::{BrowserAuth, Privacy, YTMusicClient};
+use fastube_ytm::{BrowserAuth, Privacy, WebClient, YTMusicClient, history};
 
 #[tokio::main]
 async fn main() -> fastube_ytm::Result<()> {
     let appdata = std::env::var("APPDATA").unwrap_or_default();
     let auth = BrowserAuth::from_file("cookies.json")
-        .or_else(|_| BrowserAuth::from_file(PathBuf::from(appdata).join("fastube/cookies.json")))
+        .or_else(|_| BrowserAuth::from_file(PathBuf::from(&appdata).join("fastube/cookies.json")))
         .map_err(|_| fastube_ytm::Error::Protocol("no cookies.json found".into()))?;
     let client = YTMusicClient::builder().with_browser_auth(auth).build()?;
 
@@ -25,6 +25,20 @@ async fn main() -> fastube_ytm::Result<()> {
             .collect::<Vec<_>>()
             .join(", ")
     );
+
+    // read: listen history (WebClient shelves, like home)
+    let web = {
+        let mut c = WebClient::new_bootstrapped().await?;
+        c.set_auth(fastube_ytm::BrowserAuth::from_json(
+            &std::fs::read_to_string("cookies.json").or_else(|_| {
+                std::fs::read_to_string(PathBuf::from(&appdata).join("fastube/cookies.json"))
+            })?,
+        )?);
+        c
+    };
+    let shelves = history(&web).await?;
+    let songs: usize = shelves.iter().map(|s| s.items.len()).sum();
+    println!("history: {} shelves, {} entries", shelves.len(), songs);
 
     // read: liked songs playlist
     let liked = client.get_liked_songs(Some(3)).await?;
