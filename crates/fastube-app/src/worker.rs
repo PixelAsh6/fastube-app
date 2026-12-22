@@ -65,6 +65,13 @@ pub const PREFETCH_AHEAD: usize = 5;
 /// Byte cache ceiling (~3.5MB per track; decoded PCM would need ~30MB each).
 const CACHE_MAX_TRACKS: usize = PREFETCH_AHEAD + 2;
 
+/// Live "station" entries loop a 30s window forever and cannot be played.
+/// YouTube also leet-ifies the template word ("Kesha's $tation"), so the
+/// match runs on a de-obfuscated title.
+pub fn is_station_title(title: &str) -> bool {
+    title.to_lowercase().replace('$', "s").contains("station")
+}
+
 pub struct Worker {
     pub jobs_tx: Sender<Job>,
     pub results_rx: Receiver<JobResult>,
@@ -190,14 +197,15 @@ async fn load_step(
             .await
             .map(|items: Vec<fastube_ytm::QueueItem>| {
                 // live "station" entries loop the same 30s window forever;
-                // they follow YT's "<name> Station" title template, and live
-                // entries carry duration "LIVE" or none. Songs only.
+                // they follow YT's "<name> Station" title template (sometimes
+                // leet-ified), and live entries carry duration "LIVE" or none.
+                // Songs only.
                 eprintln!("worker: radio ok, {} items", items.len());
                 JobResult::Queue(
                     items
                         .into_iter()
                         .filter(|i| {
-                            !i.title.to_lowercase().contains("station")
+                            !is_station_title(&i.title)
                                 && i.duration
                                     .as_deref()
                                     .is_some_and(|d| !d.eq_ignore_ascii_case("live"))

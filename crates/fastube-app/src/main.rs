@@ -63,6 +63,9 @@ struct FasTubeApp {
     /// Video ids the radio added; the queue drawer marks them so the user
     /// sees which entries were not picked by hand.
     radio_ids: std::collections::HashSet<String>,
+    /// Seek target shown on the bar until the engine lands there (the
+    /// position readout lags the command by a few frames).
+    seek_target: Option<Duration>,
     /// Next track staged into the engine for gapless handover; promoted
     /// to `current` on the engine's end-of-track events.
     pending_staged: Option<(SearchCard, Duration)>,
@@ -118,6 +121,7 @@ impl FasTubeApp {
             failed_streak: 0,
             radio_autoplay: settings.radio_autoplay,
             radio_ids: Default::default(),
+            seek_target: None,
             pending_staged: None,
             current: None,
             playing: false,
@@ -184,6 +188,7 @@ impl FasTubeApp {
     fn start_current(&mut self, card: SearchCard, staged: fastube_audio::StagedTrack) {
         let duration = staged.duration;
         self.failed_streak = 0;
+        self.seek_target = None;
         if let Some(context) = self.pending_context.take() {
             // queue: the rest of the clicked view's songs after this one
             let pos = context
@@ -192,7 +197,7 @@ impl FasTubeApp {
                 .unwrap_or(0);
             self.queue = context[pos + 1..]
                 .iter()
-                .filter(|c| c.video_id.is_some() && !c.title.to_lowercase().contains("station"))
+                .filter(|c| c.video_id.is_some() && !worker::is_station_title(&c.title))
                 .cloned()
                 .collect();
             eprintln!(
@@ -393,6 +398,7 @@ impl FasTubeApp {
         let Some((card, duration)) = self.pending_staged.take() else {
             return false;
         };
+        self.seek_target = None;
         if let Some(prev) = self.current.take() {
             self.push_history(prev.card);
         }
@@ -1133,17 +1139,14 @@ fn player_bar(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 egui::Id::unique("seekbar"),
                 egui::Sense::click_and_drag(),
             );
-            // preview the target while dragging; seek once on release so the
-            // track does not restart at every intermediate position
+            // preview the target while dragging; seek once on release and
+            // hold the preview until the engine lands there, so the bar
+            // never flashes back to the pre-seek position
             let mut drag_frac: Option<f32> = None;
             if let Some(p) = resp.interact_pointer_pos()
                 && resp.dragged()
             {
                 drag_frac = Some(((p.x - seek_line.left()) / seek_line.width()).clamp(0.0, 1.0));
-            }
-            let mut fill_w = progress;
-            if let Some(frac) = drag_frac {
-                fill_w = frac;
             }
             if (resp.drag_stopped() || resp.clicked())
                 && let Some(p) = resp.interact_pointer_pos()
@@ -1151,9 +1154,22 @@ fn player_bar(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 && let Some(audio) = &app.audio
             {
                 let frac = ((p.x - seek_line.left()) / seek_line.width()).clamp(0.0, 1.0);
-                audio.send(AudioCmd::Seek(Duration::from_secs_f64(
-                    frac as f64 * n.duration.as_secs_f64(),
-                )));
+                let target = Duration::from_secs_f64(frac as f64 * n.duration.as_secs_f64());
+                audio.send(AudioCmd::Seek(target));
+                app.seek_target = Some(target);
+            }
+            let mut fill_w = progress;
+            if let Some(frac) = drag_frac {
+                fill_w = frac;
+            } else if let (Some(target), Some(n)) = (&app.seek_target, &app.current) {
+                let near = app.audio.as_ref().is_some_and(|a| {
+                    (a.position().as_secs_f64() - target.as_secs_f64()).abs() < 2.0
+                });
+                if near {
+                    app.seek_target = None;
+                } else {
+                    fill_w = (target.as_secs_f64() / n.duration.as_secs_f64().max(1.0)) as f32;
+                }
             }
             ui.painter().rect_filled(seek_line, 1.5, line());
             ui.painter().rect_filled(
