@@ -627,11 +627,15 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         .resizable(false)
         .show(ui, |ui| {
             let row_rect = ui.max_rect();
-            // title-bar backdrop: dragging it moves the window
-            let (back, back_resp) =
-                ui.allocate_exact_size(row_rect.size(), egui::Sense::click_and_drag());
-            let _ = back;
             ui.painter().rect_filled(row_rect, 0.0, PANEL);
+            // title-bar backdrop: ui.interact handles events WITHOUT
+            // advancing the layout cursor (an allocate here would swallow
+            // the whole panel and squeeze every other panel out)
+            let back_resp = ui.interact(
+                row_rect,
+                egui::Id::unique("titlebar"),
+                egui::Sense::click_and_drag(),
+            );
             if back_resp.double_clicked() {
                 let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
@@ -836,7 +840,10 @@ fn sidebar(app: &mut FasTubeApp, ui: &mut egui::Ui) {
                     }
                     icon(
                         ui.painter(),
-                        r.shrink2(egui::vec2(10.0, 8.0)),
+                        egui::Rect::from_center_size(
+                            egui::pos2(r.left() + 22.0, r.center().y),
+                            egui::vec2(20.0, 20.0),
+                        ),
                         if active { FG } else { DIM },
                     );
                     ui.painter().text(
@@ -875,7 +882,14 @@ fn sidebar(app: &mut FasTubeApp, ui: &mut egui::Ui) {
                     if resp.hovered() {
                         ui.painter().rect_filled(r, 8.0, PANEL2);
                     }
-                    list_icon(ui.painter(), r.shrink2(egui::vec2(10.0, 8.0)), DIM);
+                    list_icon(
+                        ui.painter(),
+                        egui::Rect::from_center_size(
+                            egui::pos2(r.left() + 22.0, r.center().y),
+                            egui::vec2(20.0, 20.0),
+                        ),
+                        DIM,
+                    );
                     ui.painter().text(
                         egui::pos2(r.left() + 40.0, r.center().y),
                         egui::Align2::LEFT_CENTER,
@@ -2018,28 +2032,27 @@ fn arrow_head(p: &egui::Painter, tip: egui::Pos2, dir: egui::Vec2, c: egui::Colo
 /// The FasTUBE mark: rounded box, dark purple rim into a purple core,
 /// fast glyph \ v / in the middle (painter approximation of design/logo.svg).
 fn logo_mark(p: &egui::Painter, r: egui::Rect) {
-    let stroke_w = r.width() * 0.07;
-    let radii = r.width() * 0.28;
-    // gradient illusion: concentric rounded fills, dark rim to purple core
-    p.rect_filled(r, radii, egui::Color32::from_rgb(0x24, 0x11, 0x49));
-    let inset = stroke_w * 1.6;
-    let inner = r.shrink(inset);
+    // youtube-like super-rounded box, no border; the gradient reads through
+    // concentric fills, dark rim to purple core
+    let radii = r.height() * 0.42;
+    p.rect_filled(r, radii, egui::Color32::from_rgb(0x4a, 0x1f, 0xa0));
     p.rect_filled(
-        inner,
-        radii * 0.86,
-        egui::Color32::from_rgb(0x4b, 0x24, 0x92),
+        r.shrink(2.0),
+        radii * 0.92,
+        egui::Color32::from_rgb(0x6d, 0x2f, 0xd6),
     );
-    let core = inner.shrink(inset * 1.8);
-    p.rect_filled(core, radii * 0.7, egui::Color32::from_rgb(0x7a, 0x3a, 0xe0));
-    let glow = core.shrink(inset * 2.2);
-    p.rect_filled(glow, radii * 0.5, egui::Color32::from_rgb(0x8d, 0x51, 0xf0));
-    // glyph: \ v /
-    let g = egui::Stroke::new(stroke_w, egui::Color32::from_rgb(0xf2, 0xec, 0xff));
+    p.rect_filled(
+        r.shrink(4.0),
+        radii * 0.84,
+        egui::Color32::from_rgb(0x9a, 0x52, 0xff),
+    );
+    // glyph: \ v / with square ends
+    let g = egui::Stroke::new(r.width() * 0.10, egui::Color32::from_rgb(0xf5, 0xf1, 0xff));
     let cy = r.center().y;
-    let half = r.height() * 0.22;
-    let lx = r.left() + r.width() * 0.26;
-    let rx = r.right() - r.width() * 0.26;
-    let tuck = r.width() * 0.07;
+    let half = r.height() * 0.23; // slash length = 2*half
+    let lx = r.left() + r.width() * 0.24;
+    let rx = r.right() - r.width() * 0.24;
+    let tuck = r.width() * 0.09;
     p.line_segment(
         [egui::pos2(lx, cy - half), egui::pos2(lx + tuck, cy + half)],
         g,
@@ -2048,16 +2061,18 @@ fn logo_mark(p: &egui::Painter, r: egui::Rect) {
         [egui::pos2(rx, cy - half), egui::pos2(rx - tuck, cy + half)],
         g,
     );
-    let tri_top = r.width() * 0.15;
+    // equilateral triangle: height = slash length = 2*half
+    let tri_h = half * 2.0;
+    let tri_w = tri_h / 3.0f32.sqrt();
     let cx = r.center().x;
     let tri = vec![
-        egui::pos2(cx - tri_top, cy - half * 0.7),
-        egui::pos2(cx + tri_top, cy - half * 0.7),
-        egui::pos2(cx, cy + half * 0.75),
+        egui::pos2(cx - tri_w * 0.5, cy - half),
+        egui::pos2(cx + tri_w * 0.5, cy - half),
+        egui::pos2(cx, cy + half),
     ];
     p.add(egui::Shape::convex_polygon(
         tri,
-        egui::Color32::from_rgb(0xf2, 0xec, 0xff),
+        egui::Color32::from_rgb(0xf5, 0xf1, 0xff),
         egui::Stroke::NONE,
     ));
 }
