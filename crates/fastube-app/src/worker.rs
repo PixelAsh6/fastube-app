@@ -17,8 +17,18 @@ pub enum Job {
     Album(String, String),
     Artist(String),
     Search(String),
-    /// Load a track: stream URL, download, decode to mono f32.
-    Play(SearchCard),
+    /// Load a track: stream URL, download, decode to mono f32. `serial`
+    /// lets the UI drop results for clicks the user already skipped past.
+    Play {
+        card: SearchCard,
+        serial: u64,
+    },
+    /// Radio / autoplay queue for a video via the `next` endpoint.
+    Radio(String),
+    /// Warm the byte cache with the next queue entries.
+    Prefetch(Vec<String>),
+    /// Save a track to the downloads folder per the current settings.
+    Download(SearchCard),
 }
 
 pub enum JobResult {
@@ -30,9 +40,22 @@ pub enum JobResult {
     Loaded {
         card: SearchCard,
         staged: StagedTrack,
+        serial: u64,
+    },
+    /// Radio queue entries for the current track.
+    Queue(Vec<SearchCard>),
+    /// A finished download: file saved and indexed.
+    Downloaded {
+        card: SearchCard,
+        path: String,
     },
     Failed(String),
 }
+
+/// How many queue entries the worker keeps pre-downloaded.
+pub const PREFETCH_AHEAD: usize = 5;
+/// Byte cache ceiling (~3.5MB per track; decoded PCM would need ~30MB each).
+const CACHE_MAX_TRACKS: usize = PREFETCH_AHEAD + 2;
 
 pub struct Worker {
     pub jobs_tx: Sender<Job>,
@@ -90,79 +113,266 @@ async fn worker_loop(jobs_rx: Receiver<Job>, results_tx: Sender<JobResult>) {
         eprintln!("worker: no cookies file, anonymous client");
     }
 
+    // downloaded track bytes for the prefetch window (single-use: load_track
+    // removes an entry when it consumes it), with each track's loudness
+    let mut cache: std::collections::HashMap<String, (Vec<u8>, Option<f32>)> =
+        std::collections::HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+
     while let Ok(job) = jobs_rx.recv() {
         eprintln!("worker: job in");
-        let result = match job {
-            Job::Home => home(&client)
-                .await
-                .map(|shelves: Vec<Shelf>| {
-                    eprintln!("worker: home ok, {} shelves", shelves.len());
-                    JobResult::Home(shelves)
-                })
-                .unwrap_or_else(|e| JobResult::Failed(format!("home: {e}"))),
-            Job::Artist(browse_id) => artist(&client, &browse_id)
-                .await
-                .map(JobResult::Artist)
-                .unwrap_or_else(|e| JobResult::Failed(format!("artist: {e}"))),
-            Job::Album(browse_id, from) => album(&client, &browse_id)
-                .await
-                .map(|mut p: AlbumPage| {
-                    if p.artist.is_empty() {
-                        p.artist = from;
-                    }
-                    JobResult::Album(p)
-                })
-                .unwrap_or_else(|e| JobResult::Failed(format!("album: {e}"))),
-            Job::Search(q) => search(&client, &q)
-                .await
-                .map(|r: SearchResult| JobResult::Search(r))
-                .unwrap_or_else(|e| JobResult::Failed(format!("search: {e}"))),
-            Job::Play(card) => load_track(&client, card).await,
-        };
-        let _ = results_tx.send(result);
+        // batch whatever is pending, then collapse the batch: a burst of
+        // skips queues several Play jobs and only the newest click matters
+        let mut batch = vec![job];
+        while let Ok(next) = jobs_rx.try_recv() {
+            batch.push(next);
+        }
+        if let Some(last_play) = batch.iter().rposition(|j| matches!(j, Job::Play { .. })) {
+            batch = batch
+                .into_iter()
+                .enumerate()
+                .filter(|(i, j)| *i == last_play || !matches!(j, Job::Play { .. }))
+                .map(|(_, j)| j)
+                .collect();
+        }
+        for job in batch {
+            if let Some(r) = load_step(&client, job, &mut cache, &mut order).await {
+                let _ = results_tx.send(r);
+            }
+        }
     }
 }
 
-/// Stream URL -> download -> decode -> mono staged track. AAC first: the
-/// symphonia build has no Opus decoder yet.
-async fn load_track(client: &WebClient, card: SearchCard) -> JobResult {
-    let Some(video_id) = card.video_id.clone() else {
-        return JobResult::Failed("track has no video id".into());
+type TrackCache = std::collections::HashMap<String, (Vec<u8>, Option<f32>)>;
+
+/// Execute one job; Prefetch answers with no result.
+async fn load_step(
+    client: &WebClient,
+    job: Job,
+    cache: &mut TrackCache,
+    order: &mut Vec<String>,
+) -> Option<JobResult> {
+    let result = match job {
+        Job::Home => home(client)
+            .await
+            .map(|shelves: Vec<Shelf>| {
+                eprintln!("worker: home ok, {} shelves", shelves.len());
+                JobResult::Home(shelves)
+            })
+            .unwrap_or_else(|e| JobResult::Failed(format!("home: {e}"))),
+        Job::Artist(browse_id) => artist(client, &browse_id)
+            .await
+            .map(JobResult::Artist)
+            .unwrap_or_else(|e| JobResult::Failed(format!("artist: {e}"))),
+        Job::Album(browse_id, from) => album(client, &browse_id)
+            .await
+            .map(|mut p: AlbumPage| {
+                if p.artist.is_empty() {
+                    p.artist = from;
+                }
+                JobResult::Album(p)
+            })
+            .unwrap_or_else(|e| JobResult::Failed(format!("album: {e}"))),
+        Job::Search(q) => search(client, &q)
+            .await
+            .map(|r: SearchResult| JobResult::Search(r))
+            .unwrap_or_else(|e| JobResult::Failed(format!("search: {e}"))),
+        Job::Play { card, serial } => load_track(client, card, cache, order, serial).await,
+        Job::Radio(video_id) => fastube_ytm::next(client, &video_id, None)
+            .await
+            .map(|items: Vec<fastube_ytm::QueueItem>| {
+                // live "station" entries loop the same 30s window forever;
+                // they follow YT's "<name> Station" title template, and live
+                // entries carry duration "LIVE" or none. Songs only.
+                eprintln!("worker: radio ok, {} items", items.len());
+                JobResult::Queue(
+                    items
+                        .into_iter()
+                        .filter(|i| {
+                            !i.title.to_lowercase().contains("station")
+                                && i.duration
+                                    .as_deref()
+                                    .is_some_and(|d| !d.eq_ignore_ascii_case("live"))
+                        })
+                        .map(|i| SearchCard {
+                            title: i.title,
+                            subtitle: i.author,
+                            video_id: i.video_id,
+                            playlist_id: i.playlist_id,
+                            browse_id: None,
+                            thumbnail: i.thumbnail,
+                        })
+                        .filter(|c| c.video_id.is_some())
+                        .collect(),
+                )
+            })
+            .unwrap_or_else(|e| JobResult::Failed(format!("radio: {e}"))),
+        Job::Prefetch(ids) => {
+            for video_id in ids {
+                if cache.contains_key(&video_id) {
+                    continue;
+                }
+                match download_track(client, &video_id).await {
+                    Ok((bytes, loudness_db)) => {
+                        order.push(video_id.clone());
+                        cache.insert(video_id, (bytes, loudness_db));
+                    }
+                    Err(e) => eprintln!("worker: prefetch {video_id} failed: {e}"),
+                }
+                while order.len() > CACHE_MAX_TRACKS {
+                    let evict = order.remove(0);
+                    cache.remove(&evict);
+                }
+            }
+            return None;
+        }
+        Job::Download(card) => {
+            let settings = fastube_core::Settings::load(&settings_path());
+            let dir = settings.download_folder();
+            eprintln!(
+                "worker: downloading {} ({:?}) to {}",
+                card.title,
+                settings.download_format,
+                dir.display()
+            );
+            match crate::downloads::download_card(client, &card, settings.download_format, &dir)
+                .await
+            {
+                Ok(path) => {
+                    let index_path = appdata_dir().join("downloads.json");
+                    let mut entries = crate::downloads::load_index(&index_path);
+                    if let Err(e) =
+                        crate::downloads::index_track(&mut entries, &path, &card, &index_path)
+                    {
+                        eprintln!("worker: index write failed: {e}");
+                    }
+                    eprintln!("worker: downloaded to {}", path.display());
+                    JobResult::Downloaded {
+                        card,
+                        path: path.display().to_string(),
+                    }
+                }
+                Err(e) => JobResult::Failed(format!("download: {e}")),
+            }
+        }
     };
-    let t = std::time::Instant::now();
-    let stream = match audio_stream(client, &video_id, Want::Aac).await {
+    Some(result)
+}
+
+/// %APPDATA%\fastube, created on demand.
+pub fn appdata_dir() -> std::path::PathBuf {
+    let dir = std::env::var("APPDATA")
+        .map(|appdata| std::path::PathBuf::from(appdata).join("fastube"))
+        .unwrap_or_else(|_| std::path::PathBuf::from(".fastube"));
+    std::fs::create_dir_all(&dir).ok();
+    dir
+}
+
+pub fn settings_path() -> std::path::PathBuf {
+    appdata_dir().join("settings.json")
+}
+
+/// Stream URL -> byte payload (HLS segments or progressive download) plus
+/// the track loudness for normalization. AAC only: the symphonia build has
+/// no Opus decoder yet.
+async fn download_track(
+    client: &WebClient,
+    video_id: &str,
+) -> Result<(Vec<u8>, Option<f32>), String> {
+    let stream = match audio_stream(client, video_id, Want::Aac).await {
         Ok(s) => s,
         Err(e) => {
             let msg = e.to_string();
             if msg.contains("LOGIN_REQUIRED") {
-                return JobResult::Failed(format!(
+                return Err(format!(
                     "{msg} - sign-in needed: put a cookies.json in %APPDATA%\\fastube (see README), then restart"
                 ));
             }
-            return JobResult::Failed(format!("stream: {msg}"));
+            return Err(format!("stream: {msg}"));
         }
     };
     eprintln!(
-        "worker: stream itag={} opus={} in {:?}",
-        stream.itag,
-        stream.opus,
-        t.elapsed()
+        "worker: stream itag={} opus={} live={} loudness={:?}",
+        stream.itag, stream.opus, stream.is_live, stream.loudness_db
     );
-    if stream.opus {
-        return JobResult::Failed(
-            "only opus was offered for this track (opus decoding ships later)".into(),
-        );
+    if stream.is_live {
+        return Err("stations and live streams are not supported yet".into());
     }
-    let bytes = match stream_bytes(client, &stream).await {
-        Ok(b) => b,
-        Err(e) => return JobResult::Failed(format!("download: {e}")),
+    if stream.opus {
+        return Err("only opus was offered for this track (opus decoding ships later)".into());
+    }
+    let bytes = stream_bytes(client, &stream)
+        .await
+        .map_err(|e| format!("download: {e}"))?;
+    eprintln!("worker: downloaded {} bytes", bytes.len());
+    Ok((bytes, stream.loudness_db))
+}
+
+/// Cached-or-download bytes, then decode -> mono staged track. Consumes a
+/// cache hit so the prefetch window slides forward.
+async fn load_track(
+    client: &WebClient,
+    card: SearchCard,
+    cache: &mut TrackCache,
+    order: &mut Vec<String>,
+    serial: u64,
+) -> JobResult {
+    let Some(video_id) = card.video_id.clone() else {
+        return JobResult::Failed("track has no video id".into());
     };
-    eprintln!("worker: downloaded {} bytes in {:?}", bytes.len(), t.elapsed());
+    let t = std::time::Instant::now();
+    let cached = cache.remove(&video_id);
+    if cached.is_some() {
+        order.retain(|id| id != &video_id);
+        eprintln!("worker: cache hit for {video_id}");
+    }
+    let (bytes, loudness_db) = match cached {
+        Some((bytes, loudness_db)) => (bytes, loudness_db),
+        None => {
+            let stream = match audio_stream(client, &video_id, Want::Aac).await {
+                Ok(s) => s,
+                Err(e) => {
+                    let msg = e.to_string();
+                    if msg.contains("LOGIN_REQUIRED") {
+                        return JobResult::Failed(format!(
+                            "{msg} - sign-in needed: put a cookies.json in %APPDATA%\\fastube (see README), then restart"
+                        ));
+                    }
+                    return JobResult::Failed(format!("stream: {msg}"));
+                }
+            };
+            eprintln!(
+                "worker: stream itag={} opus={} in {:?}",
+                stream.itag,
+                stream.opus,
+                t.elapsed()
+            );
+            if stream.is_live {
+                return JobResult::Failed("stations and live streams are not supported yet".into());
+            }
+            if stream.opus {
+                return JobResult::Failed(
+                    "only opus was offered for this track (opus decoding ships later)".into(),
+                );
+            }
+            match stream_bytes(client, &stream).await {
+                Ok(b) => {
+                    eprintln!("worker: downloaded {} bytes in {:?}", b.len(), t.elapsed());
+                    (b, stream.loudness_db)
+                }
+                Err(e) => return JobResult::Failed(format!("download: {e}")),
+            }
+        }
+    };
     let decoded = match decode_bytes(bytes, "m4a") {
         Ok(d) => d,
         Err(e) => return JobResult::Failed(format!("decode: {e}")),
     };
     eprintln!("worker: decoded in {:?}", t.elapsed());
-    let staged = StagedTrack::from_decoded(&decoded, stream.loudness_db);
-    JobResult::Loaded { card, staged }
+    let staged = StagedTrack::from_decoded(&decoded, loudness_db);
+    JobResult::Loaded {
+        card,
+        staged,
+        serial,
+    }
 }

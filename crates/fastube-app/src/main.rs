@@ -2,12 +2,11 @@
 //! sidebar, card shelves, player bar with top-edge progress, queue drawer).
 //! Live data from fastube-ytm, real playback through fastube-audio.
 
-mod worker;
-
 use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
 
 use eframe::egui;
+use fastube_app::worker;
 use fastube_audio::{AudioCmd, AudioEngine, AudioEvent};
 use fastube_ytm::{AlbumPage, SearchCard, SearchResult, Shelf};
 use worker::{Job, JobResult, Worker};
@@ -46,6 +45,18 @@ struct FasTubeApp {
     forward: Vec<Page>,
     context: Vec<SearchCard>,
     queue: Vec<SearchCard>,
+    history: Vec<SearchCard>,
+    /// Set when a radio fetch was sent to refill the queue after the
+    /// current track; the Queue result then starts the next track.
+    radio_pending: bool,
+    /// Context passed by a page click; consumed by start_current to rebuild
+    /// the queue. Queue/radio/skip plays keep the existing queue.
+    pending_context: Option<Vec<SearchCard>>,
+    /// The play request came from queue auto-advance: a failed load should
+    /// try the next entry instead of stalling.
+    auto_advance: bool,
+    /// Consecutive auto-advance failures; a long streak stops the radio.
+    failed_streak: u32,
     current: Option<NowPlaying>,
     playing: bool,
     volume: f32,
@@ -54,6 +65,8 @@ struct FasTubeApp {
     queue_open: bool,
     fullscreen: bool,
     status: String,
+    /// Bumped per play request; results with older serials are stale skips.
+    play_serial: u64,
     tick: std::cell::Cell<u64>,
 }
 
@@ -85,6 +98,11 @@ impl FasTubeApp {
             forward: Vec::new(),
             context: Vec::new(),
             queue: Vec::new(),
+            history: Vec::new(),
+            radio_pending: false,
+            pending_context: None,
+            auto_advance: false,
+            failed_streak: 0,
             current: None,
             playing: false,
             volume: 0.62,
@@ -93,6 +111,7 @@ impl FasTubeApp {
             queue_open: false,
             fullscreen: false,
             status: String::new(),
+            play_serial: 0,
             tick: std::cell::Cell::new(0),
         }
     }
@@ -128,24 +147,46 @@ impl FasTubeApp {
             self.status = "this row has no playable stream".into();
             return;
         }
-        self.context = context;
+        self.pending_context = if context.is_empty() {
+            None
+        } else {
+            self.context = context;
+            Some(self.context.clone())
+        };
+        self.radio_pending = false;
+        self.auto_advance = false;
+        self.play_serial += 1;
         self.status = format!("loading \"{}\"...", card.title);
-        let _ = self.worker.jobs_tx.send(Job::Play(card.clone()));
+        let _ = self.worker.jobs_tx.send(Job::Play {
+            card: card.clone(),
+            serial: self.play_serial,
+        });
     }
 
     fn start_current(&mut self, card: SearchCard, staged: fastube_audio::StagedTrack) {
         let duration = staged.duration;
-        // queue: the rest of the view's songs after the one we clicked
-        let pos = self
-            .context
-            .iter()
-            .position(|c| c.video_id == card.video_id)
-            .unwrap_or(0);
-        self.queue = self.context[pos + 1..]
-            .iter()
-            .filter(|c| c.video_id.is_some())
-            .cloned()
-            .collect();
+        self.failed_streak = 0;
+        if let Some(context) = self.pending_context.take() {
+            // queue: the rest of the clicked view's songs after this one
+            let pos = context
+                .iter()
+                .position(|c| c.video_id == card.video_id)
+                .unwrap_or(0);
+            self.queue = context[pos + 1..]
+                .iter()
+                .filter(|c| c.video_id.is_some() && !c.title.to_lowercase().contains("station"))
+                .cloned()
+                .collect();
+            eprintln!(
+                "ui: queue rebuilt from context, {} entries: {:?}",
+                self.queue.len(),
+                self.queue.iter().map(|c| &c.title).collect::<Vec<_>>()
+            );
+        }
+        self.send_prefetch();
+        if let Some(prev) = self.current.take() {
+            self.history.push(prev.card);
+        }
         if let Some(audio) = &self.audio {
             audio.send(AudioCmd::Play(staged));
         }
@@ -154,18 +195,49 @@ impl FasTubeApp {
         self.status.clear();
     }
 
-    fn skip(&mut self, delta: isize) {
-        let cur_id = self.current.as_ref().and_then(|n| n.card.video_id.clone());
-        let idx = self
-            .context
+    /// Keep the prefetch window (next queue entries) downloaded in the
+    /// worker's byte cache so plays start without a download step.
+    fn send_prefetch(&mut self) {
+        let ids: Vec<String> = self
+            .queue
             .iter()
-            .position(|c| c.video_id == cur_id)
-            .map(|i| i as isize)
-            .unwrap_or(-1);
-        let next_idx = (idx + delta).clamp(0, self.context.len() as isize - 1) as usize;
-        if let Some(card) = self.context.get(next_idx).cloned() {
-            let context = self.context.clone();
-            self.play_card(&card, context);
+            .take(worker::PREFETCH_AHEAD)
+            .filter_map(|c| c.video_id.clone())
+            .collect();
+        if !ids.is_empty() {
+            let _ = self.worker.jobs_tx.send(Job::Prefetch(ids));
+        }
+    }
+
+    /// Play the next queue entry; fetch radio when the queue ran dry.
+    fn next_track(&mut self) {
+        let next = self.queue.first().cloned();
+        match next {
+            Some(card) => {
+                self.queue.remove(0);
+                self.play_card(&card, Vec::new());
+                self.auto_advance = true;
+            }
+            None => {
+                let Some(video_id) = self.current.as_ref().and_then(|n| n.card.video_id.clone())
+                else {
+                    self.playing = false;
+                    return;
+                };
+                if !self.radio_pending {
+                    self.radio_pending = true;
+                    self.status = "fetching radio...".into();
+                    let _ = self.worker.jobs_tx.send(Job::Radio(video_id));
+                }
+            }
+        }
+    }
+
+    fn skip(&mut self, delta: isize) {
+        if delta > 0 {
+            self.next_track();
+        } else if let Some(prev) = self.history.pop() {
+            self.play_card(&prev, Vec::new());
         }
     }
 
@@ -189,10 +261,55 @@ impl FasTubeApp {
                     self.push_page(Page::Search(result));
                     self.status.clear();
                 }
-                Ok(JobResult::Loaded { card, staged }) => {
-                    self.start_current(card, staged);
+                Ok(JobResult::Loaded {
+                    card,
+                    staged,
+                    serial,
+                }) => {
+                    if serial == self.play_serial {
+                        self.start_current(card, staged);
+                    }
+                    // stale serial: the user already skipped past this click
                 }
-                Ok(JobResult::Failed(e)) => self.status = e,
+                Ok(JobResult::Queue(items)) => {
+                    self.radio_pending = false;
+                    // a station/loop-back radio answer must not repeat the
+                    // current video; if nothing new came back, stop cleanly
+                    let cur = self.current.as_ref().and_then(|n| n.card.video_id.clone());
+                    let fresh: Vec<SearchCard> = items
+                        .into_iter()
+                        .filter(|c| c.video_id.is_some() && c.video_id != cur)
+                        .collect();
+                    eprintln!(
+                        "ui: radio queue +{} entries: {:?}",
+                        fresh.len(),
+                        fresh.iter().map(|c| &c.title).collect::<Vec<_>>()
+                    );
+                    if fresh.is_empty() {
+                        self.playing = false;
+                        self.status.clear();
+                    } else {
+                        self.queue.extend(fresh);
+                        self.send_prefetch();
+                        self.next_track();
+                    }
+                }
+                Ok(JobResult::Downloaded { card: _, path }) => {
+                    self.status = format!("saved {}", path);
+                }
+                Ok(JobResult::Failed(e)) => {
+                    self.radio_pending = false;
+                    // auto-advance loads may hit unplayable entries (country
+                    // blocks, stations); skip forward unless it keeps failing
+                    if self.auto_advance && self.failed_streak < 3 && self.current.is_some() {
+                        self.failed_streak += 1;
+                        eprintln!("ui: skipping unplayable queue entry: {e}");
+                        self.next_track();
+                    } else {
+                        self.auto_advance = false;
+                        self.status = e;
+                    }
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     eprintln!("ui: worker channel disconnected");
@@ -208,10 +325,7 @@ impl FasTubeApp {
         for ev in audio.poll_events() {
             match ev {
                 AudioEvent::TrackEnded => {
-                    self.skip(1);
-                    if self.current.is_none() {
-                        self.playing = false;
-                    }
+                    self.next_track();
                 }
                 AudioEvent::Paused => self.playing = false,
                 AudioEvent::Resumed | AudioEvent::TrackStarted => self.playing = true,
@@ -456,7 +570,7 @@ fn queue_drawer(app: &mut FasTubeApp, ui: &mut egui::Ui, screen_w: f32) {
                 if app.queue.is_empty() {
                     ui.label(egui::RichText::new("Queue is empty").size(12.0).color(DIM));
                 }
-                for card in app.queue.clone() {
+                for (idx, card) in app.queue.clone().into_iter().enumerate() {
                     let playable = card.video_id.is_some();
                     let resp = ui
                         .vertical(|ui| {
@@ -472,8 +586,8 @@ fn queue_drawer(app: &mut FasTubeApp, ui: &mut egui::Ui, screen_w: f32) {
                         })
                         .response;
                     if resp.clicked() && playable {
-                        let context = app.queue.clone();
-                        app.play_card(&card, context);
+                        app.queue.remove(idx);
+                        app.play_card(&card, Vec::new());
                     }
                     ui.separator();
                 }
