@@ -74,6 +74,10 @@ struct FasTubeApp {
     last_artist: Option<String>,
     /// Search pill text field has focus (pill styling reacts to it).
     search_focused: bool,
+    /// Album art textures by url (worker fetches, app uploads to GPU).
+    textures: std::collections::HashMap<String, egui::TextureHandle>,
+    /// Art urls already requested from the worker.
+    art_requested: std::collections::HashSet<String>,
     /// Next track staged into the engine for gapless handover; promoted
     /// to `current` on the engine's end-of-track events.
     pending_staged: Option<(SearchCard, Duration)>,
@@ -95,8 +99,6 @@ impl FasTubeApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = &cc.egui_ctx;
         set_style(ctx);
-        // http image loader: album art and playlist thumbs from their urls
-        egui_extras::install_image_loaders(ctx);
         let settings = fastube_core::Settings::load(&worker::settings_path());
         let volume = settings.volume.clamp(0.0, 1.0);
         let worker = worker::spawn();
@@ -137,6 +139,8 @@ impl FasTubeApp {
             last_query: String::new(),
             last_artist: None,
             search_focused: false,
+            textures: Default::default(),
+            art_requested: Default::default(),
             pending_staged: None,
             current: None,
             playing: false,
@@ -293,7 +297,7 @@ impl FasTubeApp {
         }
     }
 
-    fn drain_worker(&mut self) {
+    fn drain_worker(&mut self, ctx: &egui::Context) {
         loop {
             match self.worker.results_rx.try_recv() {
                 Ok(JobResult::Home(shelves)) => {
@@ -334,6 +338,19 @@ impl FasTubeApp {
                 }
                 Ok(JobResult::Library(list)) => {
                     self.library = list;
+                }
+                Ok(JobResult::Art {
+                    url,
+                    width,
+                    height,
+                    rgba,
+                }) => {
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [width.max(1), height.max(1)],
+                        &rgba,
+                    );
+                    let handle = ctx.load_texture(format!("art:{url}"), image, Default::default());
+                    self.textures.insert(url, handle);
                 }
                 Ok(JobResult::Queue(items)) => {
                     self.radio_pending = false;
@@ -455,6 +472,24 @@ impl FasTubeApp {
             self.history.push(card);
         }
     }
+
+    /// Paint album art for `url` inside `rect`; uploads and caches textures
+    /// on demand (the tinted tile below stays visible while fetching).
+    fn art(&mut self, ui: &mut egui::Ui, rect: egui::Rect, url: Option<&str>, _radius: u8) {
+        let Some(url) = url else {
+            return;
+        };
+        if let Some(handle) = self.textures.get(url) {
+            ui.painter().image(
+                handle.id(),
+                rect,
+                egui::Rect::from_min_size(egui::Pos2::ZERO, rect.size()),
+                egui::Color32::WHITE,
+            );
+        } else if self.art_requested.insert(url.to_owned()) {
+            let _ = self.worker.jobs_tx.send(Job::Image(url.to_owned()));
+        }
+    }
 }
 
 impl eframe::App for FasTubeApp {
@@ -469,7 +504,7 @@ impl eframe::App for FasTubeApp {
                 self.status
             );
         }
-        self.drain_worker();
+        self.drain_worker(&ctx);
         self.drain_audio_events();
 
         // SMTC: create once the window handle exists, then mirror state
@@ -884,7 +919,7 @@ fn sidebar(app: &mut FasTubeApp, ui: &mut egui::Ui) {
                 );
                 ui.add_space(2.0);
                 ui.spacing_mut().item_spacing.y = 1.0;
-                for (id, title, thumb) in &app.library {
+                for (id, title, thumb) in app.library.clone() {
                     let (r, resp) = ui
                         .allocate_exact_size(egui::vec2(width - 16.0, 44.0), egui::Sense::click());
                     if resp.hovered() {
@@ -896,17 +931,12 @@ fn sidebar(app: &mut FasTubeApp, ui: &mut egui::Ui) {
                     );
                     ui.painter().rect_filled(art, 6.0, PANEL2);
                     if !thumb.is_empty() {
-                        ui.put(
-                            art,
-                            egui::Image::new(thumb.as_str())
-                                .fit_to_exact_size(egui::vec2(32.0, 32.0))
-                                .corner_radius(6.0),
-                        );
+                        app.art(ui, art, Some(thumb.as_str()), 6);
                     }
                     ui.painter().text(
                         egui::pos2(r.left() + 52.0, r.center().y),
                         egui::Align2::LEFT_CENTER,
-                        title,
+                        &title,
                         egui::FontId::proportional(13.0),
                         FG,
                     );
@@ -1097,12 +1127,7 @@ fn card_widget(
                 tint.gamma_multiply(2.0),
             );
             if let Some(url) = &card.thumbnail {
-                ui.put(
-                    rect,
-                    egui::Image::new(url.as_str())
-                        .fit_to_exact_size(egui::vec2(w, w))
-                        .corner_radius(10.0),
-                );
+                app.art(ui, rect, Some(url), 10);
             }
             ui.add_space(4.0);
             ui.label(
@@ -1237,12 +1262,7 @@ fn song_row(
                 tint.gamma_multiply(2.0),
             );
             if let Some(url) = &card.thumbnail {
-                ui.put(
-                    rect,
-                    egui::Image::new(url.as_str())
-                        .fit_to_exact_size(egui::vec2(56.0, 56.0))
-                        .corner_radius(8.0),
-                );
+                app.art(ui, rect, Some(url), 8);
             }
             ui.add_space(10.0);
             ui.vertical(|ui| {
@@ -1541,39 +1561,33 @@ fn player_bar(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 );
             }
 
-            // left: art + meta
+            // left: art + meta (card cloned out so art() can borrow app mutably)
             let mut x = bar_rect.left() + 16.0;
             let art =
                 egui::Rect::from_center_size(egui::pos2(x + 28.0, y_mid), egui::vec2(56.0, 56.0));
             x += 64.0;
-            if let Some(n) = &app.current {
+            let np = app.current.as_ref().map(|n| (n.card.clone(), n.duration));
+            if let Some((card, _dur)) = &np {
                 ui.painter().rect_filled(art, 8.0, PANEL2);
                 ui.painter().text(
                     art.center(),
                     egui::Align2::CENTER_CENTER,
-                    n.card.title.chars().next().unwrap_or('#').to_string(),
+                    card.title.chars().next().unwrap_or('#').to_string(),
                     egui::FontId::proportional(22.0),
                     ACCENT.gamma_multiply(1.4),
                 );
-                if let Some(url) = &n.card.thumbnail {
-                    ui.put(
-                        art,
-                        egui::Image::new(url.as_str())
-                            .fit_to_exact_size(art.size())
-                            .corner_radius(8.0),
-                    );
-                }
+                app.art(ui, art, card.thumbnail.as_deref(), 8);
                 ui.painter().text(
                     egui::pos2(x, y_mid - 12.0),
                     egui::Align2::LEFT_CENTER,
-                    &n.card.title,
+                    &card.title,
                     egui::FontId::proportional(13.5),
                     FG,
                 );
                 ui.painter().text(
                     egui::pos2(x, y_mid + 8.0),
                     egui::Align2::LEFT_CENTER,
-                    &n.card.subtitle,
+                    &card.subtitle,
                     egui::FontId::proportional(11.5),
                     DIM,
                 );
@@ -2282,6 +2296,7 @@ fn win_close_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
 }
 
 fn main() -> eframe::Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()

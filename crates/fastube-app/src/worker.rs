@@ -32,6 +32,8 @@ pub enum Job {
     PreDecode(SearchCard),
     /// Account playlists for the sidebar (needs cookies).
     Library,
+    /// Fetch + decode one art image; errors stay silent (tiles show).
+    Image(String),
     /// Save a track to the downloads folder per the current settings.
     Download(SearchCard),
 }
@@ -61,6 +63,13 @@ pub enum JobResult {
     },
     /// Sidebar playlists: (playlist_id, title, thumb_url), Liked songs first.
     Library(Vec<(String, String, String)>),
+    /// Decoded artwork: rgba8 pixels ready for a texture.
+    Art {
+        url: String,
+        width: usize,
+        height: usize,
+        rgba: Vec<u8>,
+    },
     Failed(String),
 }
 
@@ -304,6 +313,37 @@ async fn load_step(
                 .unwrap_or_else(|e| JobResult::Failed(format!("library: {e}"))),
             None => JobResult::Library(Vec::new()),
         },
+        Job::Image(url) => {
+            let bytes = match client.http().get(&url).send().await {
+                Ok(resp) => match resp.bytes().await {
+                    Ok(b) => b.to_vec(),
+                    Err(e) => {
+                        eprintln!("worker: art fetch failed: {e}");
+                        return None;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("worker: art fetch failed: {e}");
+                    return None;
+                }
+            };
+            match image::load_from_memory(&bytes) {
+                Ok(img) => {
+                    let rgba = img.to_rgba8();
+                    let (width, height) = (rgba.width() as usize, rgba.height() as usize);
+                    return Some(JobResult::Art {
+                        url,
+                        width,
+                        height,
+                        rgba: rgba.into_raw(),
+                    });
+                }
+                Err(e) => {
+                    eprintln!("worker: art decode failed: {e}");
+                    return None;
+                }
+            }
+        }
         Job::Download(card) => {
             let settings = fastube_core::Settings::load(&settings_path());
             let dir = settings.download_folder();

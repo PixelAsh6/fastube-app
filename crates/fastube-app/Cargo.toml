@@ -9,7 +9,6 @@ publish = false
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"] }
 egui_glow = { version = "0.38", default-features = false }
-egui_extras = { version = "0.38", features = ["http", "image"] }
 fastube-ytm = { path = "../fastube-ytm" }
 fastube-audio = { path = "../fastube-audio" }
 fastube-core = { path = "../fastube-core" }
@@ -20,3 +19,5 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 souvlaki = "0.9.3"
 raw-window-handle = "0.6"
+env_logger = "0.11.13"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
