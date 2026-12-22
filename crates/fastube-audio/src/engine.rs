@@ -35,6 +35,8 @@ pub enum AudioCmd {
     SetAb(Option<(Duration, Duration)>),
     /// Trim silent lead-in/out when a track starts.
     SkipSilence(bool),
+    /// LUFS normalization on/off for tracks started after the change.
+    Normalize(bool),
 }
 
 /// A track ready for playback: mono samples at their own rate.
@@ -101,6 +103,7 @@ fn append(player: &Player, track: &StagedTrack) {
 struct Slot {
     player: Arc<Player>,
     norm: f32,
+    loudness_db: Option<f32>,
     started: Instant,
     duration: Duration,
     /// Played time frozen at pause; None while playing.
@@ -127,6 +130,7 @@ struct LoopState {
     sleep_at: Option<Instant>,
     ab: Option<(Duration, Duration)>,
     skip_silence: bool,
+    normalize: bool,
 }
 
 pub struct AudioEngine {
@@ -164,6 +168,7 @@ impl AudioEngine {
             sleep_at: None,
             ab: None,
             skip_silence: false,
+            normalize: true,
         }));
 
         let loop_state = state.clone();
@@ -242,7 +247,12 @@ fn start_slot(players: &[Arc<Player>; 2], state: &mut LoopState, track: &StagedT
     player.play();
     Slot {
         player,
-        norm: norm_gain(track.loudness_db),
+        norm: if state.normalize {
+            norm_gain(track.loudness_db)
+        } else {
+            1.0
+        },
+        loudness_db: track.loudness_db,
         started: Instant::now(),
         duration: track.duration,
         paused_at: None,
@@ -330,6 +340,13 @@ fn run_loop(
                 }
                 AudioCmd::SetAb(seg) => state.lock().unwrap().ab = seg,
                 AudioCmd::SkipSilence(on) => state.lock().unwrap().skip_silence = on,
+                AudioCmd::Normalize(on) => {
+                    state.lock().unwrap().normalize = on;
+                    // apply immediately to whatever is playing
+                    if let Some(cur) = current.as_mut() {
+                        cur.norm = if on { norm_gain(cur.loudness_db) } else { 1.0 };
+                    }
+                }
             }
         }
 

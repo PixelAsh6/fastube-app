@@ -39,6 +39,8 @@ pub struct Settings {
     pub crossfade_seconds: u32,
     /// LUFS normalization toward -14.
     pub normalize: bool,
+    /// Last playback volume, 0.0-1.0, restored on launch.
+    pub volume: f32,
 }
 
 impl Default for Settings {
@@ -50,6 +52,7 @@ impl Default for Settings {
             download_dir: None,
             crossfade_seconds: 4,
             normalize: true,
+            volume: 0.62,
         }
     }
 }
@@ -105,6 +108,7 @@ mod tests {
             download_dir: Some("D:/music".into()),
             crossfade_seconds: 0,
             normalize: false,
+            volume: 0.5,
             ..Default::default()
         };
         let json = serde_json::to_string(&s).unwrap();

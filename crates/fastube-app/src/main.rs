@@ -79,15 +79,18 @@ impl FasTubeApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = &cc.egui_ctx;
         set_style(ctx);
+        let settings = fastube_core::Settings::load(&worker::settings_path());
+        let volume = settings.volume.clamp(0.0, 1.0);
         let worker = worker::spawn();
         let _ = worker.jobs_tx.send(Job::Home);
         let audio = match AudioEngine::new() {
             Ok(a) => {
-                a.send(AudioCmd::Volume(0.62));
+                a.send(AudioCmd::Volume(volume));
                 a.send(AudioCmd::Crossfade(fastube_audio::Crossfade {
                     style: fastube_audio::CrossfadeStyle::Smooth,
-                    duration: Duration::from_secs(4),
+                    duration: Duration::from_secs(settings.crossfade_seconds.min(12) as u64),
                 }));
+                a.send(AudioCmd::Normalize(settings.normalize));
                 Some(a)
             }
             Err(e) => {
@@ -111,7 +114,7 @@ impl FasTubeApp {
             pending_staged: None,
             current: None,
             playing: false,
-            volume: 0.62,
+            volume,
             search: String::new(),
             collapsed: false,
             queue_open: false,
@@ -1244,6 +1247,9 @@ fn player_bar(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 if let Some(audio) = &app.audio {
                     audio.send(AudioCmd::Volume(app.volume));
                 }
+                if vresp.drag_stopped() {
+                    persist_volume(app);
+                }
             }
             let mute_r = egui::Rect::from_center_size(
                 egui::pos2(track_left - 22.0, y_mid),
@@ -1258,8 +1264,20 @@ fn player_bar(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 if let Some(audio) = &app.audio {
                     audio.send(AudioCmd::Volume(v));
                 }
+                persist_volume(app);
             }
         });
+}
+
+/// Save the current volume into settings (read-modify-write keeps the
+/// other fields the user may already have set).
+fn persist_volume(app: &FasTubeApp) {
+    let path = worker::settings_path();
+    let mut s = fastube_core::Settings::load(&path);
+    s.volume = app.volume;
+    if let Err(e) = s.save(&path) {
+        eprintln!("settings save failed: {e}");
+    }
 }
 
 fn progress_of(app: &FasTubeApp) -> f32 {
