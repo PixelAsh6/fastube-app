@@ -848,6 +848,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
 
 [[package]]
+name = "fastube-app"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui_glow",
+ "fastube-audio",
+ "fastube-ytm",
+ "reqwest",
+ "tokio",
+]
+
+[[package]]
 name = "fastube-audio"
 version = "0.1.0"
 dependencies = [
@@ -893,6 +905,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "fastube-audio",
  "reqwest",
  "serde",
  "serde_json",

@@ -5,13 +5,19 @@
 
 use std::fs;
 
-use fastube_ytm::{WebClient, audio_formats, player};
+use fastube_ytm::{BrowserAuth, WebClient, audio_formats, player};
 
 #[tokio::main]
 async fn main() -> fastube_ytm::Result<()> {
     let kind = std::env::args().nth(1).unwrap_or_default();
     let arg = std::env::args().nth(2).unwrap_or_default();
-    let client = WebClient::new_bootstrapped().await?;
+    let mut client = WebClient::new_bootstrapped().await?;
+    let appdata = std::env::var("APPDATA").unwrap_or_default();
+    if let Ok(auth) = BrowserAuth::from_file("cookies.json").or_else(|_| {
+        BrowserAuth::from_file(std::path::PathBuf::from(appdata).join("fastube/cookies.json"))
+    }) {
+        client.set_auth(auth);
+    }
     let (name, body): (String, serde_json::Value) = match kind.as_str() {
         "search" => {
             let r = client
@@ -29,8 +35,7 @@ async fn main() -> fastube_ytm::Result<()> {
             (format!("suggestions_{arg}"), r)
         }
         "player" => {
-            let http = reqwest::Client::new();
-            let r = player(&http, &arg).await?;
+            let r = player(&client, &arg).await?;
             (format!("player_{arg}"), r)
         }
         "home" => {

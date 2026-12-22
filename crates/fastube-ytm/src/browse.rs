@@ -195,9 +195,17 @@ pub fn parse_album(body: &Value) -> AlbumPage {
     let mut first = sections.first();
     let mut header = &Value::Null;
     for s in sections.iter() {
-        let hr = ["musicResponsiveHeaderRenderer", "musicDetailHeaderRenderer"]
-            .iter()
-            .find_map(|k| s.get(k));
+        // editable playlists (personal/mixes) nest the responsive header
+        // inside musicEditablePlaylistDetailHeaderRenderer.header
+        let hr = s
+            .get("musicEditablePlaylistDetailHeaderRenderer")
+            .and_then(|e| e.get("header"))
+            .and_then(|h| h.get("musicResponsiveHeaderRenderer"))
+            .or_else(|| {
+                ["musicResponsiveHeaderRenderer", "musicDetailHeaderRenderer"]
+                    .iter()
+                    .find_map(|k| s.get(k))
+            });
         if let Some(h) = hr {
             header = h;
             first = Some(s);
@@ -253,16 +261,27 @@ pub fn parse_album(body: &Value) -> AlbumPage {
         }
     }
 
-    // tracks: the shelf inside the primary column, else the secondary column
+    // tracks: the shelf inside the primary column, else the secondary column.
+    // playlists carry the header and the shelf in different sections, so
+    // scan every section before falling back
     let mut shelf = Value::Null;
     if let Some(s) = first.and_then(|s| s.get("musicPlaylistShelfRenderer")) {
+        shelf = s.clone();
+    }
+    if !shelf["contents"].is_array()
+        && let Some(s) = sections
+            .iter()
+            .find_map(|s| s.get("musicPlaylistShelfRenderer"))
+    {
         shelf = s.clone();
     }
     if !shelf["contents"].is_array()
         && let Some(s2) = two_col["secondaryContents"]["sectionListRenderer"]["contents"]
             .as_array()
             .and_then(|a| a.first())
-        && let Some(s) = s2.get("musicShelfRenderer")
+        && let Some(s) = s2
+            .get("musicShelfRenderer")
+            .or_else(|| s2.get("musicPlaylistShelfRenderer"))
     {
         shelf = s.clone();
     }
@@ -383,4 +402,59 @@ pub async fn next(
         return Err(Error::Protocol(format!("empty queue for {video_id}")));
     }
     Ok(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Personal playlists and mixes answer with an editable header that
+    /// nests the responsive header, and keep the track shelf in the
+    /// secondary contents.
+    #[test]
+    fn parses_editable_playlist_header_and_shelf() {
+        let body = json!({
+            "contents": { "twoColumnBrowseResultsRenderer": {
+                "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": { "contents": [{
+                    "musicEditablePlaylistDetailHeaderRenderer": {
+                        "header": { "musicResponsiveHeaderRenderer": {
+                            "title": { "runs": [{ "text": "Replay Mix" }] },
+                            "subtitle": { "runs": [
+                                { "text": "Playlist" },
+                                { "text": " • Private • " },
+                                { "text": "2026" }
+                            ] },
+                            "secondSubtitle": { "runs": [{ "text": "287 tracks" }] }
+                        } }
+                    }
+                }] } } } }],
+                "secondaryContents": { "sectionListRenderer": { "contents": [{
+                    "musicPlaylistShelfRenderer": {
+                        "playlistId": "PLtest",
+                        "contents": [
+                            { "musicResponsiveListItemRenderer": {
+                                "flexColumns": [
+                                    { "musicResponsiveListItemFlexColumnRenderer": {
+                                        "text": { "runs": [{ "text": "VALIDARE",
+                                            "navigationEndpoint": { "watchEndpoint": { "videoId": "Qdz29HUBQm4" } } }] } } },
+                                    { "musicResponsiveListItemFlexColumnRenderer": {
+                                        "text": { "runs": [{ "text": "Oscar IDK" }] } } }
+                                ],
+                                "overlay": { "musicItemThumbnailOverlayRenderer": { "content": {
+                                    "musicPlayButtonRenderer": { "playNavigationEndpoint": {
+                                        "watchEndpoint": { "playlistId": "PLtest" } } } } } }
+                            } }
+                        ]
+                    }
+                }] } }
+            } }
+        });
+        let page = parse_album(&body);
+        assert_eq!(page.title, "Replay Mix");
+        assert_eq!(page.year.as_deref(), Some("2026"));
+        assert_eq!(page.track_count, Some(287));
+        assert_eq!(page.tracks.len(), 1);
+        assert_eq!(page.tracks[0].video_id.as_deref(), Some("Qdz29HUBQm4"));
+        assert_eq!(page.playlist_id.as_deref(), Some("PLtest"));
+    }
 }

@@ -35,6 +35,7 @@ macro_rules! path {
     };
 }
 
+mod artist;
 mod auth;
 mod browse;
 mod client;
@@ -47,6 +48,7 @@ mod streams;
 mod types;
 mod web;
 
+pub use artist::{ArtistPage, artist, parse_artist};
 pub use auth::BrowserAuth;
 pub use browse::{AlbumPage, QueueItem, Shelf, album, home, next, parse_album, playlist};
 pub use client::{YTMusicClient, YTMusicClientBuilder};
@@ -55,6 +57,6 @@ pub use search::{
     SearchCard, SearchResult, Suggestion, card_from_any, parse_search, parse_suggestions, search,
     suggestions,
 };
-pub use streams::{Stream, Want, audio_formats, audio_stream, pick_audio, player};
+pub use streams::{Stream, Want, audio_formats, audio_stream, pick_audio, player, stream_bytes};
 pub use types::*;
 pub use web::WebClient;

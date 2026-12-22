@@ -90,8 +90,12 @@ impl WebClient {
     }
 
     fn build(auth: Option<BrowserAuth>) -> Result<Self> {
+        // No total timeout: the same client downloads multi-megabyte streams.
+        // read_timeout still fails fast on a stalled connection, and API
+        // calls set their own per-request timeouts where they want one.
         let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(15))
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .read_timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(Error::Http)?;
         Ok(Self {
@@ -105,6 +109,16 @@ impl WebClient {
 
     pub fn visitor_data(&self) -> &str {
         &self.visitor_data
+    }
+
+    /// The shared HTTP client, for endpoints built outside `post`.
+    pub fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    /// Attach or replace browser auth (cookies + SAPISIDHASH) on this client.
+    pub fn set_auth(&mut self, auth: BrowserAuth) {
+        self.auth = Some(auth);
     }
 
     pub fn auth(&self) -> Option<&BrowserAuth> {

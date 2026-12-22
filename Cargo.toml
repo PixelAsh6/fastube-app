@@ -6,6 +6,7 @@ members = [
     "crates/fastube-audio",
     "crates/fastube-proto",
     "crates/fastube-sync",
+    "crates/fastube-app",
 ]
 
 [workspace.package]
@@ -16,3 +17,8 @@ authors = ["PixelAsh6"]
 [profile.release]
 opt-level = 3
 lto = "thin"
+
+# keep dev builds fast to compile but let heavy deps (symphonia decode,
+# reqwest TLS) run at useful speed; the app's own crates stay unoptimized
+[profile.dev.package."*"]
+opt-level = 2

@@ -44,8 +44,11 @@ fn runs_text(column: &Value) -> String {
 fn card_id(item: &Value) -> (Option<String>, Option<String>, Option<String>) {
     let endpoint = &item["flexColumns"][0]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"]
         [0]["navigationEndpoint"];
+    // song shelves answer with watchEndpoint; some library layouts only
+    // carry the id on playlistItemData
     let video_id = endpoint["watchEndpoint"]["videoId"]
         .as_str()
+        .or(item["playlistItemData"]["videoId"].as_str())
         .map(str::to_owned);
     let browse_id = endpoint["browseEndpoint"]["browseId"]
         .as_str()

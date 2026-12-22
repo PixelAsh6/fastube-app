@@ -20,3 +20,6 @@ thiserror = "2"
 sha1 = "0.10"
 chrono = "0.4"
 base64 = "0.22"
+
+[dev-dependencies]
+fastube-audio = { path = "../fastube-audio" }
