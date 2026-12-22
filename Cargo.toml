@@ -23,3 +23,6 @@ lto = "thin"
 # reqwest TLS) run at useful speed; the app's own crates stay unoptimized
 [profile.dev.package."*"]
 opt-level = 2
+# decode is the per-track startup cost; give it the full optimization
+[profile.dev.package.symphonia]
+opt-level = 3

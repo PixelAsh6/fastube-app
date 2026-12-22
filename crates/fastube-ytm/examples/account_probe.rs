@@ -12,9 +12,7 @@ async fn main() -> fastube_ytm::Result<()> {
     let auth = BrowserAuth::from_file("cookies.json")
         .or_else(|_| BrowserAuth::from_file(PathBuf::from(appdata).join("fastube/cookies.json")))
         .map_err(|_| fastube_ytm::Error::Protocol("no cookies.json found".into()))?;
-    let client = YTMusicClient::builder()
-        .with_browser_auth(auth)
-        .build()?;
+    let client = YTMusicClient::builder().with_browser_auth(auth).build()?;
 
     // read: library playlists
     let playlists = client.get_library_playlists(Some(5)).await?;
@@ -49,7 +47,11 @@ async fn main() -> fastube_ytm::Result<()> {
 
     // write+revert: create then delete a playlist
     let created = client
-        .create_playlist("fastube probe", Some("temporary, deleted by the probe"), Privacy::Private)
+        .create_playlist(
+            "fastube probe",
+            Some("temporary, deleted by the probe"),
+            Privacy::Private,
+        )
         .await?;
     println!("created playlist id={}", created.playlist_id);
     client.delete_playlist(&created.playlist_id).await?;

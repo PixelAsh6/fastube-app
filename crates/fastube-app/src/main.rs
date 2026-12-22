@@ -58,6 +58,9 @@ struct FasTubeApp {
     auto_advance: bool,
     /// Consecutive auto-advance failures; a long streak stops the radio.
     failed_streak: u32,
+    /// Next track staged into the engine for gapless handover; promoted
+    /// to `current` on the engine's end-of-track events.
+    pending_staged: Option<(SearchCard, Duration)>,
     current: Option<NowPlaying>,
     playing: bool,
     volume: f32,
@@ -105,6 +108,7 @@ impl FasTubeApp {
             pending_context: None,
             auto_advance: false,
             failed_streak: 0,
+            pending_staged: None,
             current: None,
             playing: false,
             volume: 0.62,
@@ -158,6 +162,7 @@ impl FasTubeApp {
         };
         self.radio_pending = false;
         self.auto_advance = false;
+        self.pending_staged = None;
         self.play_serial += 1;
         self.status = format!("loading \"{}\"...", card.title);
         let _ = self.worker.jobs_tx.send(Job::Play {
@@ -187,6 +192,11 @@ impl FasTubeApp {
             );
         }
         self.send_prefetch();
+        // decode the next entry ahead of time so the engine can stage it
+        // for a gapless handover
+        if let Some(next) = self.queue.first().cloned() {
+            let _ = self.worker.jobs_tx.send(Job::PreDecode(next));
+        }
         if let Some(prev) = self.current.take() {
             self.history.push(prev.card);
         }
@@ -238,6 +248,11 @@ impl FasTubeApp {
 
     fn skip(&mut self, delta: isize) {
         if delta > 0 {
+            // a staged handover may already be fading in; drop it from the
+            // queue so it is not replayed after the skip
+            if self.pending_staged.take().is_some() {
+                self.queue.remove(0);
+            }
             self.next_track();
         } else if let Some(prev) = self.history.pop() {
             self.play_card(&prev, Vec::new());
@@ -273,6 +288,15 @@ impl FasTubeApp {
                         self.start_current(card, staged);
                     }
                     // stale serial: the user already skipped past this click
+                }
+                Ok(JobResult::PreDecoded { card, staged }) => {
+                    // stage for the engine's gapless handover; promoted to
+                    // current when the engine reports the old track done
+                    let dur = staged.duration;
+                    if let Some(audio) = &self.audio {
+                        audio.send(AudioCmd::StageNext(staged));
+                        self.pending_staged = Some((card, dur));
+                    }
                 }
                 Ok(JobResult::Queue(items)) => {
                     self.radio_pending = false;
@@ -327,13 +351,30 @@ impl FasTubeApp {
         let Some(audio) = &self.audio else { return };
         for ev in audio.poll_events() {
             match ev {
-                AudioEvent::TrackEnded => {
-                    self.next_track();
-                }
+                AudioEvent::TrackEnded => self.on_track_finished(),
                 AudioEvent::Paused => self.playing = false,
-                AudioEvent::Resumed | AudioEvent::TrackStarted => self.playing = true,
+                AudioEvent::TrackStarted => {
+                    self.playing = true;
+                    self.on_track_finished();
+                }
+                AudioEvent::Resumed => self.playing = true,
                 _ => {}
             }
+        }
+    }
+
+    /// The engine moved past the current track. A staged next track
+    /// (gapless handover or crossfade promotion) becomes the current one;
+    /// otherwise advance through the queue/radio.
+    fn on_track_finished(&mut self) {
+        if let Some((card, duration)) = self.pending_staged.take() {
+            if let Some(prev) = self.current.take() {
+                self.history.push(prev.card);
+            }
+            self.current = Some(NowPlaying { card, duration });
+            self.send_prefetch();
+        } else {
+            self.next_track();
         }
     }
 }

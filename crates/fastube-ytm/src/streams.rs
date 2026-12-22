@@ -19,8 +19,10 @@ pub const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit
 pub enum Want {
     /// Playback: best sounding audio (Opus preferred, AAC as fallback).
     Play,
-    /// A saved .m4a download: AAC only.
+    /// A saved .m4a download: best AAC the account gets (256k on Premium).
     Aac,
+    /// A saved .m4a download pinned to the free-tier 128k encode.
+    Aac128,
     /// A saved .opus download: Opus first, AAC where the song has none.
     Opus,
 }
@@ -40,6 +42,9 @@ pub struct Stream {
     /// HLS manifest URL, present when the progressive URL is unavailable
     /// (the 1 MiB cut-off experiment on some networks).
     pub hls_manifest_url: Option<String>,
+    /// True for live streams/stations: only a sliding window downloads,
+    /// playback cannot be complete.
+    pub is_live: bool,
 }
 
 fn player_context() -> Value {
@@ -132,6 +137,9 @@ fn into_stream(resp: &Value, format: &Value) -> Option<Stream> {
         hls_manifest_url: resp["streamingData"]["hlsManifestUrl"]
             .as_str()
             .map(str::to_owned),
+        is_live: resp["videoDetails"]["isLiveContent"]
+            .as_bool()
+            .unwrap_or(false),
     })
 }
 
@@ -184,8 +192,10 @@ pub fn pick_audio(resp: &Value, want: Want) -> Result<Stream> {
             .or_else(|| by_itag(140))
             .or_else(|| formats.first().cloned()),
         // Aac is the .m4a download contract: error rather than hand back a
-        // different container.
+        // different container. Aac128 pins the free-tier encode for the
+        // "no premium" setting even on Premium accounts.
         Want::Aac => best_aac(),
+        Want::Aac128 => by_itag(140),
         Want::Opus => formats
             .iter()
             .find(|f| is_opus(f))

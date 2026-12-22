@@ -27,6 +27,9 @@ pub enum Job {
     Radio(String),
     /// Warm the byte cache with the next queue entries.
     Prefetch(Vec<String>),
+    /// Decode the next queue entry from the prefetch cache so the engine
+    /// can stage it for a gapless handover. Cache miss = silent no-op.
+    PreDecode(SearchCard),
     /// Save a track to the downloads folder per the current settings.
     Download(SearchCard),
 }
@@ -44,6 +47,11 @@ pub enum JobResult {
     },
     /// Radio queue entries for the current track.
     Queue(Vec<SearchCard>),
+    /// The next queue entry, decoded and ready for StageNext.
+    PreDecoded {
+        card: SearchCard,
+        staged: StagedTrack,
+    },
     /// A finished download: file saved and indexed.
     Downloaded {
         card: SearchCard,
@@ -225,6 +233,25 @@ async fn load_step(
                 }
             }
             return None;
+        }
+        Job::PreDecode(card) => {
+            let video_id = card.video_id.clone()?;
+            let Some((bytes, loudness_db)) = cache.remove(&video_id) else {
+                eprintln!("worker: predecode miss for {video_id}");
+                return None;
+            };
+            order.retain(|id| id != &video_id);
+            let t = std::time::Instant::now();
+            let decoded = match decode_bytes(bytes, "m4a") {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("worker: predecode failed: {e}");
+                    return None;
+                }
+            };
+            let staged = StagedTrack::from_decoded(&decoded, loudness_db);
+            eprintln!("worker: predecoded {} in {:?}", card.title, t.elapsed());
+            return Some(JobResult::PreDecoded { card, staged });
         }
         Job::Download(card) => {
             let settings = fastube_core::Settings::load(&settings_path());
