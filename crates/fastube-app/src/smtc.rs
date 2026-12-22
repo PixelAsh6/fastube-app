@@ -23,7 +23,7 @@ pub struct Smtc {
     controls: MediaControls,
     pub actions: Receiver<UiAction>,
     /// Metadata currently registered, so unchanged tracks skip a COM call.
-    registered: Option<(String, String, Duration)>,
+    registered: Option<(String, String, Duration, Option<String>)>,
 }
 
 impl Smtc {
@@ -63,12 +63,19 @@ impl Smtc {
         duration: Duration,
         position: Duration,
         playing: bool,
+        cover_url: Option<&str>,
     ) {
-        let key = (title.to_owned(), artist.to_owned(), duration);
+        let key = (
+            title.to_owned(),
+            artist.to_owned(),
+            duration,
+            cover_url.map(str::to_owned),
+        );
         if self.registered.as_ref() != Some(&key) {
             let _ = self.controls.set_metadata(MediaMetadata {
                 title: Some(title),
                 artist: Some(artist),
+                cover_url,
                 duration: Some(duration),
                 ..Default::default()
             });

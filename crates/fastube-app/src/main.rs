@@ -58,6 +58,11 @@ struct FasTubeApp {
     auto_advance: bool,
     /// Consecutive auto-advance failures; a long streak stops the radio.
     failed_streak: u32,
+    /// Radio chains in when the queue runs dry (settings.radio_autoplay).
+    radio_autoplay: bool,
+    /// Video ids the radio added; the queue drawer marks them so the user
+    /// sees which entries were not picked by hand.
+    radio_ids: std::collections::HashSet<String>,
     /// Next track staged into the engine for gapless handover; promoted
     /// to `current` on the engine's end-of-track events.
     pending_staged: Option<(SearchCard, Duration)>,
@@ -111,6 +116,8 @@ impl FasTubeApp {
             pending_context: None,
             auto_advance: false,
             failed_streak: 0,
+            radio_autoplay: settings.radio_autoplay,
+            radio_ids: Default::default(),
             pending_staged: None,
             current: None,
             playing: false,
@@ -201,7 +208,7 @@ impl FasTubeApp {
             let _ = self.worker.jobs_tx.send(Job::PreDecode(next));
         }
         if let Some(prev) = self.current.take() {
-            self.history.push(prev.card);
+            self.push_history(prev.card);
         }
         if let Some(audio) = &self.audio {
             audio.send(AudioCmd::Play(staged));
@@ -240,6 +247,10 @@ impl FasTubeApp {
                     self.playing = false;
                     return;
                 };
+                if !self.radio_autoplay {
+                    self.playing = false;
+                    return;
+                }
                 if !self.radio_pending {
                     self.radio_pending = true;
                     self.status = "fetching radio...".into();
@@ -319,6 +330,11 @@ impl FasTubeApp {
                         self.playing = false;
                         self.status.clear();
                     } else {
+                        for c in &fresh {
+                            if let Some(id) = &c.video_id {
+                                self.radio_ids.insert(id.clone());
+                            }
+                        }
                         self.queue.extend(fresh);
                         self.send_prefetch();
                         self.next_track();
@@ -354,11 +370,16 @@ impl FasTubeApp {
         let Some(audio) = &self.audio else { return };
         for ev in audio.poll_events() {
             match ev {
+                // natural end with nothing staged: advance; a staged
+                // handover promotes instead (crossfade sends TrackStarted,
+                // plain handover sends TrackEnded)
                 AudioEvent::TrackEnded => self.on_track_finished(),
                 AudioEvent::Paused => self.playing = false,
+                // promotion of a staged track (crossfade path); must NOT
+                // advance the queue again afterwards
                 AudioEvent::TrackStarted => {
                     self.playing = true;
-                    self.on_track_finished();
+                    self.promote_staged();
                 }
                 AudioEvent::Resumed => self.playing = true,
                 _ => {}
@@ -366,18 +387,40 @@ impl FasTubeApp {
         }
     }
 
-    /// The engine moved past the current track. A staged next track
-    /// (gapless handover or crossfade promotion) becomes the current one;
-    /// otherwise advance through the queue/radio.
+    /// Promote the staged next track to current, keeping the played one in
+    /// history. Returns false when nothing was staged.
+    fn promote_staged(&mut self) -> bool {
+        let Some((card, duration)) = self.pending_staged.take() else {
+            return false;
+        };
+        if let Some(prev) = self.current.take() {
+            self.push_history(prev.card);
+        }
+        self.current = Some(NowPlaying { card, duration });
+        self.send_prefetch();
+        if let Some(next) = self.queue.first().cloned() {
+            let _ = self.worker.jobs_tx.send(Job::PreDecode(next));
+        }
+        true
+    }
+
+    /// The engine finished the current track with nothing staged.
     fn on_track_finished(&mut self) {
-        if let Some((card, duration)) = self.pending_staged.take() {
-            if let Some(prev) = self.current.take() {
-                self.history.push(prev.card);
-            }
-            self.current = Some(NowPlaying { card, duration });
-            self.send_prefetch();
-        } else {
-            self.next_track();
+        if self.promote_staged() {
+            return;
+        }
+        if self.queue.is_empty() && !self.radio_autoplay {
+            self.playing = false;
+            return;
+        }
+        self.next_track();
+    }
+
+    /// History push with same-song dedupe: rapid re-plays of one track
+    /// (serial drops, retry loads) must not fill the list.
+    fn push_history(&mut self, card: SearchCard) {
+        if self.history.last().and_then(|c| c.video_id.as_ref()) != card.video_id.as_ref() {
+            self.history.push(card);
         }
     }
 }
@@ -415,19 +458,34 @@ impl eframe::App for FasTubeApp {
             }
         }
         if let (Some(s), Some(np)) = (self.smtc.as_mut(), self.current.as_ref()) {
+            // shelf subtitles join "artist · N plays · album" (home/search)
+            // while playlist rows read "Song · artist"; take the piece that
+            // is neither a play count nor the literal type word
             let artist = np
                 .card
                 .subtitle
                 .split(" · ")
-                .next()
+                .find(|p| {
+                    !p.contains("plays")
+                        && !p.trim().eq_ignore_ascii_case("song")
+                        && !p.trim().is_empty()
+                })
                 .unwrap_or("")
+                .trim()
                 .to_owned();
             let position = self
                 .audio
                 .as_ref()
                 .map(|a| a.position())
                 .unwrap_or(Duration::ZERO);
-            s.update(&np.card.title, &artist, np.duration, position, self.playing);
+            s.update(
+                &np.card.title,
+                &artist,
+                np.duration,
+                position,
+                self.playing,
+                np.card.thumbnail.as_deref(),
+            );
         }
 
         // keyboard: Space play/pause, Q queue, F fullscreen
@@ -673,6 +731,10 @@ fn queue_drawer(app: &mut FasTubeApp, ui: &mut egui::Ui, screen_w: f32) {
                 }
                 for (idx, card) in app.queue.clone().into_iter().enumerate() {
                     let playable = card.video_id.is_some();
+                    let auto = card
+                        .video_id
+                        .as_ref()
+                        .is_some_and(|id| app.radio_ids.contains(id));
                     let resp = ui
                         .vertical(|ui| {
                             ui.set_min_width(ui.available_width());
@@ -682,12 +744,24 @@ fn queue_drawer(app: &mut FasTubeApp, ui: &mut egui::Ui, screen_w: f32) {
                                     .color(if playable { FG } else { DIM })
                                     .strong(),
                             );
-                            ui.label(egui::RichText::new(&card.subtitle).size(11.0).color(DIM));
+                            if auto {
+                                ui.label(egui::RichText::new(&card.subtitle).size(11.0).color(DIM));
+                                ui.label(
+                                    egui::RichText::new("auto-added by radio")
+                                        .size(10.0)
+                                        .color(ACCENT),
+                                );
+                            } else {
+                                ui.label(egui::RichText::new(&card.subtitle).size(11.0).color(DIM));
+                            }
                             ui.add_space(3.0);
                         })
                         .response;
                     if resp.clicked() && playable {
                         app.queue.remove(idx);
+                        if let Some(id) = &card.video_id {
+                            app.radio_ids.remove(id);
+                        }
                         app.play_card(&card, Vec::new());
                     }
                     ui.separator();
@@ -1059,19 +1133,27 @@ fn player_bar(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 egui::Id::unique("seekbar"),
                 egui::Sense::click_and_drag(),
             );
-            let mut fill_w = progress;
+            // preview the target while dragging; seek once on release so the
+            // track does not restart at every intermediate position
+            let mut drag_frac: Option<f32> = None;
             if let Some(p) = resp.interact_pointer_pos()
                 && resp.dragged()
             {
-                let frac = ((p.x - seek_line.left()) / seek_line.width()).clamp(0.0, 1.0);
+                drag_frac = Some(((p.x - seek_line.left()) / seek_line.width()).clamp(0.0, 1.0));
+            }
+            let mut fill_w = progress;
+            if let Some(frac) = drag_frac {
                 fill_w = frac;
-                if let Some(n) = &app.current
-                    && let Some(audio) = &app.audio
-                {
-                    audio.send(AudioCmd::Seek(Duration::from_secs_f64(
-                        frac as f64 * n.duration.as_secs_f64(),
-                    )));
-                }
+            }
+            if (resp.drag_stopped() || resp.clicked())
+                && let Some(p) = resp.interact_pointer_pos()
+                && let Some(n) = &app.current
+                && let Some(audio) = &app.audio
+            {
+                let frac = ((p.x - seek_line.left()) / seek_line.width()).clamp(0.0, 1.0);
+                audio.send(AudioCmd::Seek(Duration::from_secs_f64(
+                    frac as f64 * n.duration.as_secs_f64(),
+                )));
             }
             ui.painter().rect_filled(seek_line, 1.5, line());
             ui.painter().rect_filled(

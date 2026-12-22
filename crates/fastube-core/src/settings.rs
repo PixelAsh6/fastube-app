@@ -41,6 +41,9 @@ pub struct Settings {
     pub normalize: bool,
     /// Last playback volume, 0.0-1.0, restored on launch.
     pub volume: f32,
+    /// When the queue runs dry, fetch a YouTube radio to keep playing.
+    /// Off = playback stops after the last queued track.
+    pub radio_autoplay: bool,
 }
 
 impl Default for Settings {
@@ -53,6 +56,7 @@ impl Default for Settings {
             crossfade_seconds: 4,
             normalize: true,
             volume: 0.62,
+            radio_autoplay: true,
         }
     }
 }
