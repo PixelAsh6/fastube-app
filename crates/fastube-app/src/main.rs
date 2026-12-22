@@ -6,9 +6,10 @@ use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
 
 use eframe::egui;
-use fastube_app::worker;
+use fastube_app::{smtc, worker};
 use fastube_audio::{AudioCmd, AudioEngine, AudioEvent};
 use fastube_ytm::{AlbumPage, SearchCard, SearchResult, Shelf};
+use raw_window_handle::HasWindowHandle;
 use worker::{Job, JobResult, Worker};
 
 // design tokens (mock v2.5, dark theme)
@@ -67,6 +68,7 @@ struct FasTubeApp {
     status: String,
     /// Bumped per play request; results with older serials are stale skips.
     play_serial: u64,
+    smtc: Option<smtc::Smtc>,
     tick: std::cell::Cell<u64>,
 }
 
@@ -112,6 +114,7 @@ impl FasTubeApp {
             fullscreen: false,
             status: String::new(),
             play_serial: 0,
+            smtc: None,
             tick: std::cell::Cell::new(0),
         }
     }
@@ -336,7 +339,7 @@ impl FasTubeApp {
 }
 
 impl eframe::App for FasTubeApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.tick.set(self.tick.get() + 1);
         if self.tick.get().is_multiple_of(120) {
@@ -349,6 +352,39 @@ impl eframe::App for FasTubeApp {
         }
         self.drain_worker();
         self.drain_audio_events();
+
+        // SMTC: create once the window handle exists, then mirror state
+        if self.smtc.is_none()
+            && let Some(window) = frame.winit_window()
+            && let Ok(handle) = window.window_handle()
+            && let raw_window_handle::RawWindowHandle::Win32(w) = handle.as_raw()
+        {
+            match smtc::Smtc::create(w.hwnd.get()) {
+                Ok(s) => self.smtc = Some(s),
+                Err(e) => eprintln!("smtc: unavailable: {e}"),
+            }
+        }
+        while let Some(s) = self.smtc.as_mut() {
+            match s.actions.try_recv() {
+                Ok(a) => smtc_action(self, a),
+                Err(_) => break,
+            }
+        }
+        if let (Some(s), Some(np)) = (self.smtc.as_mut(), self.current.as_ref()) {
+            let artist = np
+                .card
+                .subtitle
+                .split(" · ")
+                .next()
+                .unwrap_or("")
+                .to_owned();
+            let position = self
+                .audio
+                .as_ref()
+                .map(|a| a.position())
+                .unwrap_or(Duration::ZERO);
+            s.update(&np.card.title, &artist, np.duration, position, self.playing);
+        }
 
         // keyboard: Space play/pause, Q queue, F fullscreen
         if !ctx.egui_wants_keyboard_input() {
@@ -381,6 +417,27 @@ impl eframe::App for FasTubeApp {
         // would sit at ~1 frame until the next mouse move and never drain
         // worker results. 4 fps costs ~0.03 ms/frame (spike measurement).
         ctx.request_repaint_after(Duration::from_millis(250));
+    }
+}
+
+/// OS media-key commands: map onto the same paths the keyboard uses.
+fn smtc_action(app: &mut FasTubeApp, action: smtc::UiAction) {
+    match action {
+        smtc::UiAction::Play => {
+            if let Some(audio) = &app.audio {
+                audio.send(AudioCmd::Resume);
+            }
+            app.playing = true;
+        }
+        smtc::UiAction::Pause => {
+            if let Some(audio) = &app.audio {
+                audio.send(AudioCmd::Pause);
+            }
+            app.playing = false;
+        }
+        smtc::UiAction::Toggle => toggle_play(app),
+        smtc::UiAction::Next => app.skip(1),
+        smtc::UiAction::Prev => app.skip(-1),
     }
 }
 
