@@ -1,3 +1,4 @@
+/.serena/
 # Rust
 /target/
 **/*.rs.bk

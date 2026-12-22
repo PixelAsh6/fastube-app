@@ -59,8 +59,8 @@ pub enum JobResult {
         card: SearchCard,
         path: String,
     },
-    /// Sidebar playlists: (playlist_id, title), Liked songs first.
-    Library(Vec<(String, String)>),
+    /// Sidebar playlists: (playlist_id, title, thumb_url), Liked songs first.
+    Library(Vec<(String, String, String)>),
     Failed(String),
 }
 
@@ -288,7 +288,18 @@ async fn load_step(
                 .get_library_playlists(Some(25))
                 .await
                 .map(|list| {
-                    JobResult::Library(list.into_iter().map(|p| (p.playlist_id, p.title)).collect())
+                    JobResult::Library(
+                        list.into_iter()
+                            .map(|p| {
+                                let thumb = p
+                                    .thumbnails
+                                    .last()
+                                    .map(|t| t.url.clone())
+                                    .unwrap_or_default();
+                                (p.playlist_id, p.title, thumb)
+                            })
+                            .collect(),
+                    )
                 })
                 .unwrap_or_else(|e| JobResult::Failed(format!("library: {e}"))),
             None => JobResult::Library(Vec::new()),

@@ -66,8 +66,8 @@ struct FasTubeApp {
     /// Seek target shown on the bar until the engine lands there (the
     /// position readout lags the command by a few frames).
     seek_target: Option<Duration>,
-    /// Account playlists for the sidebar (id, title), fetched once.
-    library: Vec<(String, String)>,
+    /// Account playlists for the sidebar (id, title, thumb), fetched once.
+    library: Vec<(String, String, String)>,
     /// Last executed search, for the reload button.
     last_query: String,
     /// Last opened artist channel, for reload.
@@ -95,6 +95,8 @@ impl FasTubeApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = &cc.egui_ctx;
         set_style(ctx);
+        // http image loader: album art and playlist thumbs from their urls
+        egui_extras::install_image_loaders(ctx);
         let settings = fastube_core::Settings::load(&worker::settings_path());
         let volume = settings.volume.clamp(0.0, 1.0);
         let worker = worker::spawn();
@@ -537,9 +539,10 @@ impl eframe::App for FasTubeApp {
         let screen_w = ctx.input(|i| i.viewport_rect().width());
 
         top_row(self, ui, &ctx);
-        sidebar(self, ui);
-        // bottom panels must precede CentralPanel, or it swallows the rest
+        // player bar spans the full window width, so it is added before the
+        // sidebars; everything else sits above it (queue drawer included)
         player_bar(self, ui, &ctx);
+        sidebar(self, ui);
         // the queue drawer sits above the player bar: a right panel added
         // after the bottom panel occupies the space between them
         if self.queue_open {
@@ -735,41 +738,44 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                     let _ = app.worker.jobs_tx.send(Job::Search(q));
                 }
 
-                // window controls (custom title bar)
-                let window_btn = |ui: &mut egui::Ui,
-                                  icon: fn(&egui::Painter, egui::Rect, egui::Color32)|
-                 -> bool {
+                // window controls: pinned to the right corner, compact
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
                     let (r, resp) =
-                        ui.allocate_exact_size(egui::vec2(42.0, 36.0), egui::Sense::click());
-                    let col = if resp.hovered() { FG } else { DIM };
+                        ui.allocate_exact_size(egui::vec2(38.0, 30.0), egui::Sense::click());
+                    let col = if resp.hovered() {
+                        egui::Color32::WHITE
+                    } else {
+                        DIM
+                    };
                     if resp.hovered() {
-                        ui.painter().rect_filled(r, 0.0, FG.gamma_multiply(0.08));
+                        ui.painter()
+                            .rect_filled(r, 0.0, egui::Color32::from_rgb(0xc4, 0x2b, 0x1c));
                     }
-                    icon(ui.painter(), r.shrink(4.0), col);
-                    resp.clicked()
-                };
-                if window_btn(ui, win_min_icon) {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                }
-                if window_btn(ui, win_max_icon) {
-                    let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-                }
-                let (r, resp) =
-                    ui.allocate_exact_size(egui::vec2(46.0, 36.0), egui::Sense::click());
-                let col = if resp.hovered() {
-                    egui::Color32::from_rgb(0xff, 0xff, 0xff)
-                } else {
-                    DIM
-                };
-                if resp.hovered() {
-                    ui.painter()
-                        .rect_filled(r, 0.0, egui::Color32::from_rgb(0xc4, 0x2b, 0x1c));
-                }
-                win_close_icon(ui.painter(), r.shrink(4.0), col);
-                if resp.clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
+                    win_close_icon(ui.painter(), r.shrink(13.0), col);
+                    if resp.clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    let window_btn = |ui: &mut egui::Ui,
+                                      icon: fn(&egui::Painter, egui::Rect, egui::Color32)|
+                     -> bool {
+                        let (r, resp) =
+                            ui.allocate_exact_size(egui::vec2(38.0, 30.0), egui::Sense::click());
+                        let col = if resp.hovered() { FG } else { DIM };
+                        if resp.hovered() {
+                            ui.painter().rect_filled(r, 0.0, FG.gamma_multiply(0.08));
+                        }
+                        icon(ui.painter(), r.shrink(9.0), col);
+                        resp.clicked()
+                    };
+                    if window_btn(ui, win_max_icon) {
+                        let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                    }
+                    if window_btn(ui, win_min_icon) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
+                });
             });
         });
 }
@@ -866,36 +872,43 @@ fn sidebar(app: &mut FasTubeApp, ui: &mut egui::Ui) {
                 }
             });
             item(ui, app, "Explore", compass_icon, false, &mut |_| {});
+            item(ui, app, "Library", list_icon, false, &mut |_| {});
             separator(ui, width);
 
-            item(ui, app, "Liked songs", heart_icon, false, &mut |app| {
-                app.status = "opening Liked songs...".into();
-                let _ = app
-                    .worker
-                    .jobs_tx
-                    .send(Job::Album("LM".into(), "Liked songs".into()));
-            });
-            if !app.collapsed {
-                for (id, title) in app.library.clone() {
+            if !app.collapsed && !app.library.is_empty() {
+                ui.label(
+                    egui::RichText::new("PLAYLISTS")
+                        .size(11.0)
+                        .strong()
+                        .color(DIM),
+                );
+                ui.add_space(2.0);
+                ui.spacing_mut().item_spacing.y = 1.0;
+                for (id, title, thumb) in &app.library {
                     let (r, resp) = ui
-                        .allocate_exact_size(egui::vec2(width - 16.0, 32.0), egui::Sense::click());
+                        .allocate_exact_size(egui::vec2(width - 16.0, 44.0), egui::Sense::click());
                     if resp.hovered() {
                         ui.painter().rect_filled(r, 8.0, PANEL2);
                     }
-                    list_icon(
-                        ui.painter(),
-                        egui::Rect::from_center_size(
-                            egui::pos2(r.left() + 22.0, r.center().y),
-                            egui::vec2(20.0, 20.0),
-                        ),
-                        DIM,
+                    let art = egui::Rect::from_center_size(
+                        egui::pos2(r.left() + 26.0, r.center().y),
+                        egui::vec2(32.0, 32.0),
                     );
+                    ui.painter().rect_filled(art, 6.0, PANEL2);
+                    if !thumb.is_empty() {
+                        ui.put(
+                            art,
+                            egui::Image::new(thumb.as_str())
+                                .fit_to_exact_size(egui::vec2(32.0, 32.0))
+                                .corner_radius(6.0),
+                        );
+                    }
                     ui.painter().text(
-                        egui::pos2(r.left() + 40.0, r.center().y),
+                        egui::pos2(r.left() + 52.0, r.center().y),
                         egui::Align2::LEFT_CENTER,
-                        egui::RichText::new(&title).text(),
+                        title,
                         egui::FontId::proportional(13.0),
-                        DIM,
+                        FG,
                     );
                     if resp.clicked() {
                         app.status = format!("opening {title}...");
@@ -906,15 +919,6 @@ fn sidebar(app: &mut FasTubeApp, ui: &mut egui::Ui) {
                     }
                 }
             }
-            separator(ui, width);
-
-            item(ui, app, "Playlists", list_icon, false, &mut |_| {});
-            item(ui, app, "Albums", disc_icon, false, &mut |_| {});
-            item(ui, app, "Artists", mic_icon, false, &mut |_| {});
-            item(ui, app, "Songs", note_icon, false, &mut |_| {});
-            item(ui, app, "History", clock_icon, false, &mut |_| {});
-            item(ui, app, "Downloads", download_icon, false, &mut |_| {});
-            item(ui, app, "Listen together", users_icon, false, &mut |_| {});
         });
 }
 
@@ -1092,6 +1096,14 @@ fn card_widget(
                 egui::FontId::proportional(w * 0.35),
                 tint.gamma_multiply(2.0),
             );
+            if let Some(url) = &card.thumbnail {
+                ui.put(
+                    rect,
+                    egui::Image::new(url.as_str())
+                        .fit_to_exact_size(egui::vec2(w, w))
+                        .corner_radius(10.0),
+                );
+            }
             ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(&card.title)
@@ -1145,7 +1157,14 @@ fn home_view(app: &mut FasTubeApp, ui: &mut egui::Ui, shelves: &[Shelf]) {
             .color(FG),
     );
     ui.add_space(8.0);
-    for shelf in shelves {
+    // listen again first, then song mixes, the rest in server order
+    let mut ordered: Vec<&Shelf> = shelves.iter().collect();
+    ordered.sort_by_key(|s| match s.title.as_str() {
+        "Listen again" => 0,
+        "Song mixes" => 1,
+        _ => 2,
+    });
+    for shelf in ordered {
         // song shelves render as compact list rows (3 columns), playlist and
         // album shelves as card grids; same spacing rhythm throughout
         let songs_shelf = shelf
@@ -1217,6 +1236,14 @@ fn song_row(
                 egui::FontId::proportional(20.0),
                 tint.gamma_multiply(2.0),
             );
+            if let Some(url) = &card.thumbnail {
+                ui.put(
+                    rect,
+                    egui::Image::new(url.as_str())
+                        .fit_to_exact_size(egui::vec2(56.0, 56.0))
+                        .corner_radius(8.0),
+                );
+            }
             ui.add_space(10.0);
             ui.vertical(|ui| {
                 ui.set_min_width(w - 76.0);
@@ -1528,6 +1555,14 @@ fn player_bar(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                     egui::FontId::proportional(22.0),
                     ACCENT.gamma_multiply(1.4),
                 );
+                if let Some(url) = &n.card.thumbnail {
+                    ui.put(
+                        art,
+                        egui::Image::new(url.as_str())
+                            .fit_to_exact_size(art.size())
+                            .corner_radius(8.0),
+                    );
+                }
                 ui.painter().text(
                     egui::pos2(x, y_mid - 12.0),
                     egui::Align2::LEFT_CENTER,
@@ -2046,13 +2081,14 @@ fn logo_mark(p: &egui::Painter, r: egui::Rect) {
         radii * 0.84,
         egui::Color32::from_rgb(0x9a, 0x52, 0xff),
     );
-    // glyph: \ v / with square ends
-    let g = egui::Stroke::new(r.width() * 0.10, egui::Color32::from_rgb(0xf5, 0xf1, 0xff));
+    // glyph: \ v / with square ends; slash and triangle share the same
+    // height (both span cy-half .. cy+half)
+    let g = egui::Stroke::new(r.width() * 0.11, egui::Color32::from_rgb(0xf5, 0xf1, 0xff));
     let cy = r.center().y;
-    let half = r.height() * 0.23; // slash length = 2*half
-    let lx = r.left() + r.width() * 0.24;
-    let rx = r.right() - r.width() * 0.24;
-    let tuck = r.width() * 0.09;
+    let half = r.height() * 0.31;
+    let lx = r.left() + r.width() * 0.21;
+    let rx = r.right() - r.width() * 0.21;
+    let tuck = r.width() * 0.10;
     p.line_segment(
         [egui::pos2(lx, cy - half), egui::pos2(lx + tuck, cy + half)],
         g,
@@ -2077,62 +2113,84 @@ fn logo_mark(p: &egui::Painter, r: egui::Rect) {
     ));
 }
 
+/// Scale a lucide 24x24 grid point into the icon rect.
+fn lx(r: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
+    egui::pos2(
+        r.left() + x / 24.0 * r.width(),
+        r.top() + y / 24.0 * r.height(),
+    )
+}
+
+/// Lucide `house`.
 fn home_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
-    let stroke = egui::Stroke::new(1.7, c);
-    let cx = r.center().x;
-    let roof_y = r.center().y - 2.0;
+    let stroke = egui::Stroke::new(2.0 / 24.0 * r.width(), c);
     p.add(egui::Shape::line(
         vec![
-            egui::pos2(r.left() + 2.0, roof_y + 5.0),
-            egui::pos2(cx, r.top() + 3.0),
-            egui::pos2(r.right() - 2.0, roof_y + 5.0),
+            lx(r, 3.0, 10.0),
+            lx(r, 3.0, 19.0),
+            lx(r, 5.0, 21.0),
+            lx(r, 19.0, 21.0),
+            lx(r, 21.0, 19.0),
+            lx(r, 21.0, 10.0),
+            lx(r, 20.3, 8.5),
+            lx(r, 13.3, 2.5),
+            lx(r, 10.7, 2.5),
+            lx(r, 3.7, 8.5),
+            lx(r, 3.0, 10.0),
         ],
         stroke,
     ));
     p.add(egui::Shape::line(
         vec![
-            egui::pos2(r.left() + 7.0, roof_y),
-            egui::pos2(r.left() + 7.0, r.bottom() - 3.0),
-            egui::pos2(r.right() - 7.0, r.bottom() - 3.0),
-            egui::pos2(r.right() - 7.0, roof_y),
+            lx(r, 15.0, 21.0),
+            lx(r, 15.0, 13.0),
+            lx(r, 9.0, 13.0),
+            lx(r, 9.0, 21.0),
         ],
         stroke,
     ));
 }
 
+/// Lucide `compass`.
 fn compass_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
-    let stroke = egui::Stroke::new(1.7, c);
-    let cxy = r.center();
-    let rad = r.width() * 0.36;
+    let stroke = egui::Stroke::new(2.0 / 24.0 * r.width(), c);
+    let cxy = egui::pos2(r.center().x, r.center().y);
+    let rad = 10.0 / 24.0 * r.width();
     p.circle_stroke(cxy, rad, stroke);
-    let needle = vec![
-        egui::pos2(cxy.x - rad * 0.4, cxy.y + rad * 0.4),
-        egui::pos2(cxy.x + rad * 0.15, cxy.y - rad * 0.15),
-        egui::pos2(cxy.x + rad * 0.4, cxy.y - rad * 0.4),
-        egui::pos2(cxy.x - rad * 0.15, cxy.y + rad * 0.15),
+    let poly = vec![
+        lx(r, 16.24, 7.76),
+        lx(r, 14.12, 14.12),
+        lx(r, 7.76, 16.24),
+        lx(r, 9.88, 9.88),
     ];
-    p.add(egui::Shape::convex_polygon(
-        needle,
-        c.gamma_multiply(0.85),
-        egui::Stroke::NONE,
-    ));
+    p.add(egui::Shape::convex_polygon(poly, c, egui::Stroke::NONE));
 }
 
-fn heart_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
-    let s = r.width();
-    let l = r.left();
-    let t = r.top();
-    let pts = vec![
-        egui::pos2(l + s * 0.5, t + s * 0.86),
-        egui::pos2(l + s * 0.04, t + s * 0.38),
-        egui::pos2(l + s * 0.18, t + s * 0.16),
-        egui::pos2(l + s * 0.5, t + s * 0.36),
-        egui::pos2(l + s * 0.82, t + s * 0.16),
-        egui::pos2(l + s * 0.96, t + s * 0.38),
-    ];
-    let mut shape = egui::epaint::PathShape::closed_line(pts, egui::Stroke::NONE);
-    shape.fill = c;
-    p.add(egui::Shape::Path(shape));
+fn arc_points(center: egui::Pos2, radius: f32, a0: f32, a1: f32, n: usize) -> Vec<egui::Pos2> {
+    (0..=n)
+        .map(|i| {
+            let a = a0 + (a1 - a0) * (i as f32 / n as f32);
+            egui::pos2(center.x + radius * a.cos(), center.y + radius * a.sin())
+        })
+        .collect()
+}
+
+/// Lucide `rotate-cw`.
+fn reload_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    let stroke = egui::Stroke::new(2.0 / 24.0 * r.width(), c);
+    let cxy = r.center();
+    let rad = 9.0 / 24.0 * r.width();
+    // nearly full circle, gap at the top right
+    let a0 = -0.45f32;
+    let a1 = std::f32::consts::TAU - 1.1;
+    let mut pts = arc_points(cxy, rad, a0, a1, 24);
+    // the corner lines of the original: sweep out to the arrow
+    pts.push(lx(r, 21.0, 8.0));
+    p.add(egui::Shape::line(pts, stroke));
+    p.add(egui::Shape::line(
+        vec![lx(r, 21.0, 3.0), lx(r, 21.0, 8.0), lx(r, 16.0, 8.0)],
+        stroke,
+    ));
 }
 
 fn list_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
@@ -2147,67 +2205,6 @@ fn list_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
             stroke,
         );
     }
-}
-
-fn disc_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
-    let stroke = egui::Stroke::new(1.7, c);
-    let cxy = r.center();
-    p.circle_stroke(cxy, r.width() * 0.38, stroke);
-    p.circle_filled(cxy, r.width() * 0.10, c);
-}
-
-fn clock_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
-    let stroke = egui::Stroke::new(1.7, c);
-    let cxy = r.center();
-    p.circle_stroke(cxy, r.width() * 0.38, stroke);
-    p.line_segment([cxy, egui::pos2(cxy.x, cxy.y - r.width() * 0.22)], stroke);
-    p.line_segment(
-        [
-            cxy,
-            egui::pos2(cxy.x + r.width() * 0.18, cxy.y + r.width() * 0.08),
-        ],
-        stroke,
-    );
-}
-
-fn download_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
-    let stroke = egui::Stroke::new(1.7, c);
-    let cx = r.center().x;
-    p.line_segment(
-        [
-            egui::pos2(cx, r.top() + 3.0),
-            egui::pos2(cx, r.bottom() - 6.0),
-        ],
-        stroke,
-    );
-    let tip = egui::pos2(cx, r.bottom() - 6.0);
-    arrow_head(p, tip, egui::vec2(0.0, 1.0), c);
-    p.line_segment(
-        [
-            egui::pos2(r.left() + 4.0, r.bottom() - 2.0),
-            egui::pos2(r.right() - 4.0, r.bottom() - 2.0),
-        ],
-        stroke,
-    );
-}
-
-fn users_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
-    let stroke = egui::Stroke::new(1.6, c);
-    let c1 = egui::pos2(r.left() + r.width() * 0.32, r.top() + r.height() * 0.36);
-    let c2 = egui::pos2(r.right() - r.width() * 0.32, r.top() + r.height() * 0.36);
-    p.circle_stroke(c1, r.width() * 0.16, stroke);
-    p.circle_stroke(c2, r.width() * 0.16, stroke);
-    p.add(egui::Shape::line(
-        vec![
-            egui::pos2(r.left() + 3.0, r.bottom() - 3.0),
-            egui::pos2(r.left() + 3.0, r.bottom() - 6.0),
-            egui::pos2(c1.x - r.width() * 0.05, c1.y + r.width() * 0.22),
-            egui::pos2(c1.x + r.width() * 0.05, c1.y + r.width() * 0.22),
-            egui::pos2(r.right() - 3.0, r.bottom() - 6.0),
-            egui::pos2(r.right() - 3.0, r.bottom() - 3.0),
-        ],
-        stroke,
-    ));
 }
 
 /// Small music note for queue rows.
@@ -2244,21 +2241,6 @@ fn magnifier_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
         ],
         stroke,
     );
-}
-
-fn reload_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
-    let stroke = egui::Stroke::new(1.7, c);
-    let cxy = r.center();
-    let rad = r.width() * 0.32;
-    let circ = egui::epaint::CircleShape {
-        center: cxy,
-        radius: rad,
-        fill: egui::Color32::TRANSPARENT,
-        stroke,
-    };
-    p.add(egui::Shape::Circle(circ));
-    let gap_tip = egui::pos2(cxy.x + rad * 0.85, cxy.y - rad * 0.5);
-    arrow_head(p, gap_tip, egui::vec2(0.8, -0.6), c);
 }
 
 fn win_min_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
