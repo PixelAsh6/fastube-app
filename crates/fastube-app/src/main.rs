@@ -66,6 +66,14 @@ struct FasTubeApp {
     /// Seek target shown on the bar until the engine lands there (the
     /// position readout lags the command by a few frames).
     seek_target: Option<Duration>,
+    /// Account playlists for the sidebar (id, title), fetched once.
+    library: Vec<(String, String)>,
+    /// Last executed search, for the reload button.
+    last_query: String,
+    /// Last opened artist channel, for reload.
+    last_artist: Option<String>,
+    /// Search pill text field has focus (pill styling reacts to it).
+    search_focused: bool,
     /// Next track staged into the engine for gapless handover; promoted
     /// to `current` on the engine's end-of-track events.
     pending_staged: Option<(SearchCard, Duration)>,
@@ -91,6 +99,7 @@ impl FasTubeApp {
         let volume = settings.volume.clamp(0.0, 1.0);
         let worker = worker::spawn();
         let _ = worker.jobs_tx.send(Job::Home);
+        let _ = worker.jobs_tx.send(Job::Library);
         let audio = match AudioEngine::new() {
             Ok(a) => {
                 a.send(AudioCmd::Volume(volume));
@@ -122,6 +131,10 @@ impl FasTubeApp {
             radio_autoplay: settings.radio_autoplay,
             radio_ids: Default::default(),
             seek_target: None,
+            library: Vec::new(),
+            last_query: String::new(),
+            last_artist: None,
+            search_focused: false,
             pending_staged: None,
             current: None,
             playing: false,
@@ -317,6 +330,9 @@ impl FasTubeApp {
                         self.pending_staged = Some((card, dur));
                     }
                 }
+                Ok(JobResult::Library(list)) => {
+                    self.library = list;
+                }
                 Ok(JobResult::Queue(items)) => {
                     self.radio_pending = false;
                     // a station/loop-back radio answer must not repeat the
@@ -399,6 +415,14 @@ impl FasTubeApp {
             return false;
         };
         self.seek_target = None;
+        // the staged entry sits at the front of the queue; drop it so the
+        // next walk does not replay the promoted track
+        if self.queue.first().and_then(|c| c.video_id.as_ref()) == card.video_id.as_ref() {
+            self.queue.remove(0);
+            if let Some(id) = &card.video_id {
+                self.radio_ids.remove(id);
+            }
+        }
         if let Some(prev) = self.current.take() {
             self.push_history(prev.card);
         }
@@ -512,13 +536,15 @@ impl eframe::App for FasTubeApp {
 
         let screen_w = ctx.input(|i| i.viewport_rect().width());
 
-        top_row(self, ui);
+        top_row(self, ui, &ctx);
         sidebar(self, ui);
+        // bottom panels must precede CentralPanel, or it swallows the rest
+        player_bar(self, ui, &ctx);
+        // the queue drawer sits above the player bar: a right panel added
+        // after the bottom panel occupies the space between them
         if self.queue_open {
             queue_drawer(self, ui, screen_w);
         }
-        // bottom panels must precede CentralPanel, or it swallows the rest
-        player_bar(self, ui, &ctx);
         content(self, ui);
 
         // egui only repaints on input; without a periodic tick the UI thread
@@ -589,126 +615,300 @@ fn set_style(ctx: &egui::Context) {
     });
 }
 
-// ---------- top row ----------
+// ---------- top row (custom title bar) ----------
 
-fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui) {
+fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     egui::Panel::top("toprow")
         .frame(
             egui::Frame::default()
                 .fill(PANEL)
-                .inner_margin(egui::Margin::symmetric(14, 10)),
+                .inner_margin(egui::Margin::symmetric(10, 6)),
         )
         .resizable(false)
         .show(ui, |ui| {
+            let row_rect = ui.max_rect();
+            // title-bar backdrop: dragging it moves the window
+            let (back, back_resp) =
+                ui.allocate_exact_size(row_rect.size(), egui::Sense::click_and_drag());
+            let _ = back;
+            ui.painter().rect_filled(row_rect, 0.0, PANEL);
+            if back_resp.double_clicked() {
+                let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            } else if back_resp.drag_started() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+
+            let btn = |ui: &mut egui::Ui,
+                       enabled: bool,
+                       icon: fn(&egui::Painter, egui::Rect, egui::Color32)|
+             -> bool {
+                let (r, resp) =
+                    ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
+                let color = if enabled { FG } else { FG.gamma_multiply(0.3) };
+                let hovered = resp.hovered();
+                if hovered {
+                    ui.painter().rect_filled(r, 8.0, FG.gamma_multiply(0.08));
+                }
+                icon(ui.painter(), r.shrink(3.0), color);
+                resp.clicked() && enabled
+            };
+
             ui.horizontal(|ui| {
                 if icon_button(ui, 30.0, hamburger_icon) {
                     app.collapsed = !app.collapsed;
                 }
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 4.0, ACCENT);
-                ui.label(egui::RichText::new("FasTUBE").strong().size(17.0).color(FG));
-                ui.add_space(8.0);
-                if icon_button_on(ui, 26.0, !app.back.is_empty(), |p, r, c| {
-                    chevron(p, r, c, true)
-                }) {
+                // logo + wordmark live on the sidebar side; hidden when the
+                // sidebar collapses to icons
+                if !app.collapsed {
+                    let (logo_r, _) =
+                        ui.allocate_exact_size(egui::vec2(30.0, 22.0), egui::Sense::hover());
+                    logo_mark(ui.painter(), logo_r);
+                    ui.label(egui::RichText::new("FasTUBE").strong().size(16.0).color(FG));
+                }
+                ui.add_space(10.0);
+                if btn(ui, !app.back.is_empty(), |p, r, c| chevron(p, r, c, true)) {
                     app.go_back();
                 }
-                if icon_button_on(ui, 26.0, !app.forward.is_empty(), |p, r, c| {
+                if btn(ui, !app.forward.is_empty(), |p, r, c| {
                     chevron(p, r, c, false)
                 }) {
                     app.go_forward();
                 }
-                ui.add_space(6.0);
-                // search pill
-                let search_w = (ui.available_width() - 60.0).clamp(200.0, 520.0);
-                egui::Frame::default()
-                    .fill(PANEL2)
-                    .stroke(egui::Stroke::new(1.0, line()))
-                    .corner_radius(egui::CornerRadius::same(12))
-                    .inner_margin(egui::Margin::symmetric(12, 6))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let (r, _) = ui
-                                .allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
-                            search_icon(ui.painter(), r, DIM);
-                            let resp = ui.add(
-                                egui::TextEdit::singleline(&mut app.search)
-                                    .hint_text("Search songs, albums, artists")
-                                    .desired_width(search_w - 60.0),
-                            );
-                            if resp.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                && !app.search.trim().is_empty()
-                            {
-                                let q = app.search.trim().to_string();
-                                app.status = format!("searching \"{q}\"...");
-                                let _ = app.worker.jobs_tx.send(Job::Search(q));
-                                resp.request_focus();
-                            }
-                        });
-                    });
+                if btn(ui, true, reload_icon) {
+                    reload_page(app);
+                }
+                ui.add_space(10.0);
+
+                // search pill: whole surface clickable, borderless text field
+                let search_w = (ui.available_width() - 160.0).clamp(180.0, 520.0);
+                let (pill_r, pill_resp) =
+                    ui.allocate_exact_size(egui::vec2(search_w, 30.0), egui::Sense::click());
+                ui.painter().rect_filled(
+                    pill_r,
+                    15.0,
+                    if pill_resp.hovered() || app.search_focused {
+                        PANEL2
+                    } else {
+                        PANEL
+                    },
+                );
+                ui.painter().rect_stroke(
+                    pill_r,
+                    15.0,
+                    egui::Stroke::new(1.0, if app.search_focused { ACCENT } else { line() }),
+                    egui::StrokeKind::Inside,
+                );
+                let icon_r = egui::Rect::from_center_size(
+                    egui::pos2(pill_r.left() + 18.0, pill_r.center().y),
+                    egui::vec2(16.0, 16.0),
+                );
+                magnifier_icon(ui.painter(), icon_r, DIM);
+
+                let field_r = egui::Rect::from_min_size(
+                    egui::pos2(pill_r.left() + 34.0, pill_r.top() + 3.0),
+                    egui::vec2(search_w - 44.0, 24.0),
+                );
+                let mut field = ui.new_child(egui::UiBuilder::new().max_rect(field_r));
+                field.style_mut().spacing.item_spacing = egui::vec2(0.0, 0.0);
+                let edit_resp = field.add(
+                    egui::TextEdit::singleline(&mut app.search)
+                        .frame(egui::Frame::NONE)
+                        .hint_text("Search songs, albums, artists")
+                        .desired_width(field_r.width()),
+                );
+                app.search_focused = edit_resp.has_focus();
+                if pill_resp.clicked() {
+                    edit_resp.request_focus();
+                }
+                if edit_resp.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    && !app.search.trim().is_empty()
+                {
+                    let q = app.search.trim().to_string();
+                    app.last_query = q.clone();
+                    app.status = format!("searching \"{q}\"...");
+                    let _ = app.worker.jobs_tx.send(Job::Search(q));
+                }
+
+                // window controls (custom title bar)
+                let window_btn = |ui: &mut egui::Ui,
+                                  icon: fn(&egui::Painter, egui::Rect, egui::Color32)|
+                 -> bool {
+                    let (r, resp) =
+                        ui.allocate_exact_size(egui::vec2(42.0, 36.0), egui::Sense::click());
+                    let col = if resp.hovered() { FG } else { DIM };
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r, 0.0, FG.gamma_multiply(0.08));
+                    }
+                    icon(ui.painter(), r.shrink(4.0), col);
+                    resp.clicked()
+                };
+                if window_btn(ui, win_min_icon) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
+                if window_btn(ui, win_max_icon) {
+                    let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                }
+                let (r, resp) =
+                    ui.allocate_exact_size(egui::vec2(46.0, 36.0), egui::Sense::click());
+                let col = if resp.hovered() {
+                    egui::Color32::from_rgb(0xff, 0xff, 0xff)
+                } else {
+                    DIM
+                };
+                if resp.hovered() {
+                    ui.painter()
+                        .rect_filled(r, 0.0, egui::Color32::from_rgb(0xc4, 0x2b, 0x1c));
+                }
+                win_close_icon(ui.painter(), r.shrink(4.0), col);
+                if resp.clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             });
         });
 }
 
+/// Re-fetch the page currently on screen.
+fn reload_page(app: &mut FasTubeApp) {
+    let job = match &app.page {
+        Some(Page::Home(_)) => Some(Job::Home),
+        Some(Page::Album(a)) => a
+            .playlist_id
+            .clone()
+            .map(|id| Job::Album(id, String::new())),
+        Some(Page::Artist(_)) => app.last_artist.clone().map(Job::Artist),
+        Some(Page::Search(_)) if !app.last_query.is_empty() => {
+            Some(Job::Search(app.last_query.clone()))
+        }
+        _ => None,
+    };
+    if let Some(job) = job {
+        app.status = "reloading...".into();
+        let _ = app.worker.jobs_tx.send(job);
+    }
+}
+
 // ---------- sidebar ----------
 
-const SIDEBAR: [(&str, bool, bool); 11] = [
-    ("Home", true, false),
-    ("Explore", false, false),
-    ("", false, true), // separator
-    ("Liked songs", false, false),
-    ("Playlists", false, false),
-    ("Albums", false, false),
-    ("Artists", false, false),
-    ("Songs", false, false),
-    ("History", false, false),
-    ("Downloads", false, false),
-    ("Listen together", false, false),
-];
+type SidebarIcon = fn(&egui::Painter, egui::Rect, egui::Color32);
 
 fn sidebar(app: &mut FasTubeApp, ui: &mut egui::Ui) {
-    let width = if app.collapsed { 56.0 } else { 190.0 };
+    let width = if app.collapsed { 64.0 } else { 210.0 };
+    let is_home = matches!(app.page, Some(Page::Home(_)));
     egui::Panel::left("sidebar")
         .resizable(false)
         .exact_size(width)
         .frame(egui::Frame::default().fill(PANEL))
         .show(ui, |ui| {
-            ui.add_space(8.0);
-            for (label, active, is_sep) in SIDEBAR {
-                if is_sep {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(width - 20.0, 1.0), egui::Sense::hover());
-                    ui.painter().rect_filled(rect, 0.0, line());
-                    ui.add_space(6.0);
-                    continue;
+            ui.add_space(10.0);
+            // spacer aligned with the top row height, so entries start below
+            // the title bar
+            ui.add_space(34.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+
+            let item = |ui: &mut egui::Ui,
+                        app: &mut FasTubeApp,
+                        label: &str,
+                        icon: SidebarIcon,
+                        active: bool,
+                        action: &mut dyn FnMut(&mut FasTubeApp)| {
+                let icon_r = 26.0;
+                if app.collapsed {
+                    let (r, resp) = ui.allocate_exact_size(
+                        egui::vec2(icon_r + 12.0, icon_r + 8.0),
+                        egui::Sense::click(),
+                    );
+                    let col = if active { FG } else { DIM };
+                    if resp.hovered() || active {
+                        ui.painter().rect_filled(r, 8.0, PANEL2);
+                    }
+                    icon(ui.painter(), r.shrink(7.0), col);
+                    if resp.clicked() {
+                        action(app);
+                    }
+                } else {
+                    let (r, resp) = ui
+                        .allocate_exact_size(egui::vec2(width - 16.0, 34.0), egui::Sense::click());
+                    if resp.hovered() || active {
+                        ui.painter().rect_filled(r, 8.0, PANEL2);
+                    }
+                    icon(
+                        ui.painter(),
+                        r.shrink2(egui::vec2(10.0, 8.0)),
+                        if active { FG } else { DIM },
+                    );
+                    ui.painter().text(
+                        egui::pos2(r.left() + 40.0, r.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        label,
+                        egui::FontId::proportional(13.5),
+                        if active { FG } else { DIM },
+                    );
+                    if resp.clicked() {
+                        action(app);
+                    }
                 }
-                let text = if app.collapsed {
-                    label.chars().next().unwrap_or('?').to_string()
-                } else {
-                    label.to_string()
-                };
-                let item = egui::Button::selectable(
-                    active,
-                    egui::RichText::new(text).color(if active { FG } else { DIM }),
-                )
-                .fill(if active {
-                    PANEL2
-                } else {
-                    egui::Color32::TRANSPARENT
-                });
-                if ui.add_sized([width - 16.0, 30.0], item).clicked()
-                    && label == "Home"
-                    && !matches!(app.page, Some(Page::Home(_)))
-                {
+            };
+
+            item(ui, app, "Home", home_icon, is_home, &mut |app| {
+                if !matches!(app.page, Some(Page::Home(_))) {
                     app.status = "loading home...".into();
                     let _ = app.worker.jobs_tx.send(Job::Home);
                 }
-                ui.spacing_mut().item_spacing.y = 2.0;
+            });
+            item(ui, app, "Explore", compass_icon, false, &mut |_| {});
+            separator(ui, width);
+
+            item(ui, app, "Liked songs", heart_icon, false, &mut |app| {
+                app.status = "opening Liked songs...".into();
+                let _ = app
+                    .worker
+                    .jobs_tx
+                    .send(Job::Album("LM".into(), "Liked songs".into()));
+            });
+            if !app.collapsed {
+                for (id, title) in app.library.clone() {
+                    let (r, resp) = ui
+                        .allocate_exact_size(egui::vec2(width - 16.0, 32.0), egui::Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r, 8.0, PANEL2);
+                    }
+                    list_icon(ui.painter(), r.shrink2(egui::vec2(10.0, 8.0)), DIM);
+                    ui.painter().text(
+                        egui::pos2(r.left() + 40.0, r.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        egui::RichText::new(&title).text(),
+                        egui::FontId::proportional(13.0),
+                        DIM,
+                    );
+                    if resp.clicked() {
+                        app.status = format!("opening {title}...");
+                        let _ = app
+                            .worker
+                            .jobs_tx
+                            .send(Job::Album(format!("VL{id}"), title.clone()));
+                    }
+                }
             }
+            separator(ui, width);
+
+            item(ui, app, "Playlists", list_icon, false, &mut |_| {});
+            item(ui, app, "Albums", disc_icon, false, &mut |_| {});
+            item(ui, app, "Artists", mic_icon, false, &mut |_| {});
+            item(ui, app, "Songs", note_icon, false, &mut |_| {});
+            item(ui, app, "History", clock_icon, false, &mut |_| {});
+            item(ui, app, "Downloads", download_icon, false, &mut |_| {});
+            item(ui, app, "Listen together", users_icon, false, &mut |_| {});
         });
+}
+
+fn separator(ui: &mut egui::Ui, width: f32) {
+    ui.add_space(6.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width - 24.0, 1.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, line());
+    ui.add_space(6.0);
 }
 
 // ---------- queue drawer ----------
@@ -742,25 +942,34 @@ fn queue_drawer(app: &mut FasTubeApp, ui: &mut egui::Ui, screen_w: f32) {
                         .as_ref()
                         .is_some_and(|id| app.radio_ids.contains(id));
                     let resp = ui
-                        .vertical(|ui| {
+                        .horizontal(|ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.label(
-                                egui::RichText::new(&card.title)
-                                    .size(12.5)
-                                    .color(if playable { FG } else { DIM })
-                                    .strong(),
-                            );
-                            if auto {
-                                ui.label(egui::RichText::new(&card.subtitle).size(11.0).color(DIM));
+                            let (r, _) = ui
+                                .allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+                            note_icon(ui.painter(), r, if playable { DIM } else { line() });
+                            ui.add_space(4.0);
+                            ui.vertical(|ui| {
                                 ui.label(
-                                    egui::RichText::new("auto-added by radio")
-                                        .size(10.0)
-                                        .color(ACCENT),
+                                    egui::RichText::new(&card.title)
+                                        .size(12.5)
+                                        .color(if playable { FG } else { DIM })
+                                        .strong(),
                                 );
-                            } else {
-                                ui.label(egui::RichText::new(&card.subtitle).size(11.0).color(DIM));
-                            }
-                            ui.add_space(3.0);
+                                if auto {
+                                    ui.label(
+                                        egui::RichText::new(&card.subtitle).size(11.0).color(DIM),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new("auto-added by radio")
+                                            .size(10.0)
+                                            .color(ACCENT),
+                                    );
+                                } else {
+                                    ui.label(
+                                        egui::RichText::new(&card.subtitle).size(11.0).color(DIM),
+                                    );
+                                }
+                            });
                         })
                         .response;
                     if resp.clicked() && playable {
@@ -892,6 +1101,7 @@ fn open_card(app: &mut FasTubeApp, card: &SearchCard) {
     } else if let Some(bid) = &card.browse_id {
         app.status = format!("opening {}...", card.title);
         let job = if bid.starts_with("UC") {
+            app.last_artist = Some(bid.clone());
             Job::Artist(bid.clone())
         } else {
             Job::Album(bid.clone(), card.subtitle.clone())
@@ -922,7 +1132,93 @@ fn home_view(app: &mut FasTubeApp, ui: &mut egui::Ui, shelves: &[Shelf]) {
     );
     ui.add_space(8.0);
     for shelf in shelves {
-        shelf_grid(app, ui, &shelf.title, &shelf.items);
+        // song shelves render as compact list rows (3 columns), playlist and
+        // album shelves as card grids; same spacing rhythm throughout
+        let songs_shelf = shelf
+            .items
+            .first()
+            .is_some_and(|c| c.video_id.is_some() && c.subtitle.contains("plays"));
+        if songs_shelf {
+            song_rows(app, ui, &shelf.title, &shelf.items);
+        } else {
+            shelf_grid(app, ui, &shelf.title, &shelf.items);
+        }
+    }
+}
+
+/// Compact song rows in three columns, equal spacing, small art tiles.
+fn song_rows(app: &mut FasTubeApp, ui: &mut egui::Ui, title: &str, items: &[SearchCard]) {
+    if items.is_empty() {
+        return;
+    }
+    ui.label(egui::RichText::new(title).heading().strong().color(FG));
+    ui.add_space(6.0);
+    let columns = 3;
+    let avail = ui.available_width();
+    let cell = ((avail - 24.0 * (columns as f32 - 1.0)) / columns as f32).max(200.0);
+    let tints = [
+        egui::Color32::from_rgb(0x3a, 0x2b, 0x3f),
+        egui::Color32::from_rgb(0x2b, 0x36, 0x3f),
+        egui::Color32::from_rgb(0x40, 0x2e, 0x2b),
+        egui::Color32::from_rgb(0x2e, 0x3f, 0x2f),
+    ];
+    for group in items.chunks(columns) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 24.0;
+            for (ix, card) in group.iter().enumerate() {
+                let tint = tints[(ix + title.len()) % tints.len()];
+                song_row(app, ui, card, tint, cell - 16.0);
+            }
+        });
+        ui.add_space(12.0);
+    }
+    ui.add_space(14.0);
+}
+
+fn song_row(
+    app: &mut FasTubeApp,
+    ui: &mut egui::Ui,
+    card: &SearchCard,
+    tint: egui::Color32,
+    w: f32,
+) {
+    let resp = ui
+        .horizontal(|ui| {
+            ui.set_min_width(w);
+            let (rect, art) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::click());
+            ui.painter().rect_filled(rect, 8.0, tint);
+            if art.hovered() {
+                ui.painter().rect_stroke(
+                    rect,
+                    8.0,
+                    egui::Stroke::new(1.0, ACCENT),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let letter = card.title.chars().next().unwrap_or('#').to_string();
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                letter,
+                egui::FontId::proportional(20.0),
+                tint.gamma_multiply(2.0),
+            );
+            ui.add_space(10.0);
+            ui.vertical(|ui| {
+                ui.set_min_width(w - 76.0);
+                ui.label(
+                    egui::RichText::new(&card.title)
+                        .size(13.0)
+                        .strong()
+                        .color(FG),
+                );
+                ui.label(egui::RichText::new(&card.subtitle).size(11.5).color(DIM));
+            });
+        })
+        .response;
+    if resp.clicked() {
+        let context = context_of(app, card);
+        app.play_card(card, context);
     }
 }
 
@@ -1493,6 +1789,7 @@ fn chevron(p: &egui::Painter, r: egui::Rect, c: egui::Color32, left: bool) {
     p.line_segment([egui::pos2(tip_x, cy), egui::pos2(back_x, cy + d)], stroke);
 }
 
+#[allow(dead_code)]
 fn search_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
     let stroke = egui::Stroke::new(1.8, c);
     let center = egui::pos2(r.left() + 5.5, r.top() + 5.5);
@@ -1716,13 +2013,285 @@ fn arrow_head(p: &egui::Painter, tip: egui::Pos2, dir: egui::Vec2, c: egui::Colo
     p.add(egui::Shape::convex_polygon(tri, c, egui::Stroke::NONE));
 }
 
+// ---------- shell icons (title bar, sidebar, rows) ----------
+
+/// The FasTUBE mark: rounded box, dark purple rim into a purple core,
+/// fast glyph \ v / in the middle (painter approximation of design/logo.svg).
+fn logo_mark(p: &egui::Painter, r: egui::Rect) {
+    let stroke_w = r.width() * 0.07;
+    let radii = r.width() * 0.28;
+    // gradient illusion: concentric rounded fills, dark rim to purple core
+    p.rect_filled(r, radii, egui::Color32::from_rgb(0x24, 0x11, 0x49));
+    let inset = stroke_w * 1.6;
+    let inner = r.shrink(inset);
+    p.rect_filled(
+        inner,
+        radii * 0.86,
+        egui::Color32::from_rgb(0x4b, 0x24, 0x92),
+    );
+    let core = inner.shrink(inset * 1.8);
+    p.rect_filled(core, radii * 0.7, egui::Color32::from_rgb(0x7a, 0x3a, 0xe0));
+    let glow = core.shrink(inset * 2.2);
+    p.rect_filled(glow, radii * 0.5, egui::Color32::from_rgb(0x8d, 0x51, 0xf0));
+    // glyph: \ v /
+    let g = egui::Stroke::new(stroke_w, egui::Color32::from_rgb(0xf2, 0xec, 0xff));
+    let cy = r.center().y;
+    let half = r.height() * 0.22;
+    let lx = r.left() + r.width() * 0.26;
+    let rx = r.right() - r.width() * 0.26;
+    let tuck = r.width() * 0.07;
+    p.line_segment(
+        [egui::pos2(lx, cy - half), egui::pos2(lx + tuck, cy + half)],
+        g,
+    );
+    p.line_segment(
+        [egui::pos2(rx, cy - half), egui::pos2(rx - tuck, cy + half)],
+        g,
+    );
+    let tri_top = r.width() * 0.15;
+    let cx = r.center().x;
+    let tri = vec![
+        egui::pos2(cx - tri_top, cy - half * 0.7),
+        egui::pos2(cx + tri_top, cy - half * 0.7),
+        egui::pos2(cx, cy + half * 0.75),
+    ];
+    p.add(egui::Shape::convex_polygon(
+        tri,
+        egui::Color32::from_rgb(0xf2, 0xec, 0xff),
+        egui::Stroke::NONE,
+    ));
+}
+
+fn home_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    let stroke = egui::Stroke::new(1.7, c);
+    let cx = r.center().x;
+    let roof_y = r.center().y - 2.0;
+    p.add(egui::Shape::line(
+        vec![
+            egui::pos2(r.left() + 2.0, roof_y + 5.0),
+            egui::pos2(cx, r.top() + 3.0),
+            egui::pos2(r.right() - 2.0, roof_y + 5.0),
+        ],
+        stroke,
+    ));
+    p.add(egui::Shape::line(
+        vec![
+            egui::pos2(r.left() + 7.0, roof_y),
+            egui::pos2(r.left() + 7.0, r.bottom() - 3.0),
+            egui::pos2(r.right() - 7.0, r.bottom() - 3.0),
+            egui::pos2(r.right() - 7.0, roof_y),
+        ],
+        stroke,
+    ));
+}
+
+fn compass_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    let stroke = egui::Stroke::new(1.7, c);
+    let cxy = r.center();
+    let rad = r.width() * 0.36;
+    p.circle_stroke(cxy, rad, stroke);
+    let needle = vec![
+        egui::pos2(cxy.x - rad * 0.4, cxy.y + rad * 0.4),
+        egui::pos2(cxy.x + rad * 0.15, cxy.y - rad * 0.15),
+        egui::pos2(cxy.x + rad * 0.4, cxy.y - rad * 0.4),
+        egui::pos2(cxy.x - rad * 0.15, cxy.y + rad * 0.15),
+    ];
+    p.add(egui::Shape::convex_polygon(
+        needle,
+        c.gamma_multiply(0.85),
+        egui::Stroke::NONE,
+    ));
+}
+
+fn heart_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    let s = r.width();
+    let l = r.left();
+    let t = r.top();
+    let pts = vec![
+        egui::pos2(l + s * 0.5, t + s * 0.86),
+        egui::pos2(l + s * 0.04, t + s * 0.38),
+        egui::pos2(l + s * 0.18, t + s * 0.16),
+        egui::pos2(l + s * 0.5, t + s * 0.36),
+        egui::pos2(l + s * 0.82, t + s * 0.16),
+        egui::pos2(l + s * 0.96, t + s * 0.38),
+    ];
+    let mut shape = egui::epaint::PathShape::closed_line(pts, egui::Stroke::NONE);
+    shape.fill = c;
+    p.add(egui::Shape::Path(shape));
+}
+
+fn list_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    let stroke = egui::Stroke::new(1.7, c);
+    for y in [0.28f32, 0.5, 0.72] {
+        let y = r.top() + r.height() * y;
+        p.line_segment(
+            [
+                egui::pos2(r.left() + 2.0, y),
+                egui::pos2(r.right() - 2.0, y),
+            ],
+            stroke,
+        );
+    }
+}
+
+fn disc_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    let stroke = egui::Stroke::new(1.7, c);
+    let cxy = r.center();
+    p.circle_stroke(cxy, r.width() * 0.38, stroke);
+    p.circle_filled(cxy, r.width() * 0.10, c);
+}
+
+fn clock_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    let stroke = egui::Stroke::new(1.7, c);
+    let cxy = r.center();
+    p.circle_stroke(cxy, r.width() * 0.38, stroke);
+    p.line_segment([cxy, egui::pos2(cxy.x, cxy.y - r.width() * 0.22)], stroke);
+    p.line_segment(
+        [
+            cxy,
+            egui::pos2(cxy.x + r.width() * 0.18, cxy.y + r.width() * 0.08),
+        ],
+        stroke,
+    );
+}
+
+fn download_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    let stroke = egui::Stroke::new(1.7, c);
+    let cx = r.center().x;
+    p.line_segment(
+        [
+            egui::pos2(cx, r.top() + 3.0),
+            egui::pos2(cx, r.bottom() - 6.0),
+        ],
+        stroke,
+    );
+    let tip = egui::pos2(cx, r.bottom() - 6.0);
+    arrow_head(p, tip, egui::vec2(0.0, 1.0), c);
+    p.line_segment(
+        [
+            egui::pos2(r.left() + 4.0, r.bottom() - 2.0),
+            egui::pos2(r.right() - 4.0, r.bottom() - 2.0),
+        ],
+        stroke,
+    );
+}
+
+fn users_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    let stroke = egui::Stroke::new(1.6, c);
+    let c1 = egui::pos2(r.left() + r.width() * 0.32, r.top() + r.height() * 0.36);
+    let c2 = egui::pos2(r.right() - r.width() * 0.32, r.top() + r.height() * 0.36);
+    p.circle_stroke(c1, r.width() * 0.16, stroke);
+    p.circle_stroke(c2, r.width() * 0.16, stroke);
+    p.add(egui::Shape::line(
+        vec![
+            egui::pos2(r.left() + 3.0, r.bottom() - 3.0),
+            egui::pos2(r.left() + 3.0, r.bottom() - 6.0),
+            egui::pos2(c1.x - r.width() * 0.05, c1.y + r.width() * 0.22),
+            egui::pos2(c1.x + r.width() * 0.05, c1.y + r.width() * 0.22),
+            egui::pos2(r.right() - 3.0, r.bottom() - 6.0),
+            egui::pos2(r.right() - 3.0, r.bottom() - 3.0),
+        ],
+        stroke,
+    ));
+}
+
+/// Small music note for queue rows.
+fn note_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    let stroke = egui::Stroke::new(1.6, c);
+    let stem_x = r.right() - r.width() * 0.34;
+    let head = egui::pos2(r.left() + r.width() * 0.30, r.bottom() - r.height() * 0.24);
+    p.circle_filled(head, r.width() * 0.13, c);
+    p.line_segment(
+        [
+            egui::pos2(head.x + r.width() * 0.12, head.y),
+            egui::pos2(stem_x, r.top() + r.height() * 0.2),
+        ],
+        stroke,
+    );
+    p.line_segment(
+        [
+            egui::pos2(stem_x, r.top() + r.height() * 0.2),
+            egui::pos2(stem_x, head.y - r.height() * 0.1),
+        ],
+        stroke,
+    );
+}
+
+/// Proper magnifier: circle plus a short diagonal handle.
+fn magnifier_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    let stroke = egui::Stroke::new(1.8, c);
+    let lens = egui::pos2(r.left() + r.width() * 0.36, r.top() + r.height() * 0.36);
+    p.circle_stroke(lens, r.width() * 0.26, stroke);
+    p.line_segment(
+        [
+            egui::pos2(lens.x + r.width() * 0.18, lens.y + r.width() * 0.18),
+            egui::pos2(r.right() - 2.0, r.bottom() - 2.0),
+        ],
+        stroke,
+    );
+}
+
+fn reload_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    let stroke = egui::Stroke::new(1.7, c);
+    let cxy = r.center();
+    let rad = r.width() * 0.32;
+    let circ = egui::epaint::CircleShape {
+        center: cxy,
+        radius: rad,
+        fill: egui::Color32::TRANSPARENT,
+        stroke,
+    };
+    p.add(egui::Shape::Circle(circ));
+    let gap_tip = egui::pos2(cxy.x + rad * 0.85, cxy.y - rad * 0.5);
+    arrow_head(p, gap_tip, egui::vec2(0.8, -0.6), c);
+}
+
+fn win_min_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    p.line_segment(
+        [
+            egui::pos2(r.center().x - 5.0, r.center().y + 2.0),
+            egui::pos2(r.center().x + 5.0, r.center().y + 2.0),
+        ],
+        egui::Stroke::new(1.4, c),
+    );
+}
+
+fn win_max_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    p.rect_stroke(
+        r.shrink(5.0),
+        2.0,
+        egui::Stroke::new(1.4, c),
+        egui::StrokeKind::Inside,
+    );
+}
+
+fn win_close_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    let stroke = egui::Stroke::new(1.4, c);
+    let a = r.shrink(6.0);
+    p.line_segment(
+        [
+            egui::pos2(a.left(), a.top()),
+            egui::pos2(a.right(), a.bottom()),
+        ],
+        stroke,
+    );
+    p.line_segment(
+        [
+            egui::pos2(a.right(), a.top()),
+            egui::pos2(a.left(), a.bottom()),
+        ],
+        stroke,
+    );
+}
+
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1240.0, 780.0])
             .with_min_inner_size([900.0, 560.0])
-            .with_title("FasTUBE"),
+            .with_title("FasTUBE")
+            .with_decorations(false),
         ..Default::default()
     };
     eframe::run_native(

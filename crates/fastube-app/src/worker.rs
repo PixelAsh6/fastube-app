@@ -30,6 +30,8 @@ pub enum Job {
     /// Decode the next queue entry from the prefetch cache so the engine
     /// can stage it for a gapless handover. Cache miss = silent no-op.
     PreDecode(SearchCard),
+    /// Account playlists for the sidebar (needs cookies).
+    Library,
     /// Save a track to the downloads folder per the current settings.
     Download(SearchCard),
 }
@@ -57,6 +59,8 @@ pub enum JobResult {
         card: SearchCard,
         path: String,
     },
+    /// Sidebar playlists: (playlist_id, title), Liked songs first.
+    Library(Vec<(String, String)>),
     Failed(String),
 }
 
@@ -119,14 +123,31 @@ async fn worker_loop(jobs_rx: Receiver<Job>, results_tx: Sender<JobResult>) {
     let cookie_path = std::env::var("APPDATA")
         .ok()
         .map(|appdata| std::path::PathBuf::from(appdata).join("fastube/cookies.json"));
-    if let Some(path) = cookie_path
-        && let Ok(auth) = BrowserAuth::from_file(&path)
+    if let Some(ref path) = cookie_path
+        && let Ok(auth) = BrowserAuth::from_file(path)
     {
         eprintln!("worker: cookies loaded");
         client.set_auth(auth);
     } else {
         eprintln!("worker: no cookies file, anonymous client");
     }
+    // the vendored account client (library playlists, ratings, playlist
+    // management) shares the same cookies
+    let account = cookie_path
+        .as_ref()
+        .and_then(|p| BrowserAuth::from_file(p).ok())
+        .and_then(|auth| {
+            match fastube_ytm::YTMusicClient::builder()
+                .with_browser_auth(auth)
+                .build()
+            {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    eprintln!("worker: account client unavailable: {e}");
+                    None
+                }
+            }
+        });
 
     // downloaded track bytes for the prefetch window (single-use: load_track
     // removes an entry when it consumes it), with each track's loudness
@@ -151,7 +172,7 @@ async fn worker_loop(jobs_rx: Receiver<Job>, results_tx: Sender<JobResult>) {
                 .collect();
         }
         for job in batch {
-            if let Some(r) = load_step(&client, job, &mut cache, &mut order).await {
+            if let Some(r) = load_step(&client, &account, job, &mut cache, &mut order).await {
                 let _ = results_tx.send(r);
             }
         }
@@ -163,6 +184,7 @@ type TrackCache = std::collections::HashMap<String, (Vec<u8>, Option<f32>)>;
 /// Execute one job; Prefetch answers with no result.
 async fn load_step(
     client: &WebClient,
+    account: &Option<fastube_ytm::YTMusicClient>,
     job: Job,
     cache: &mut TrackCache,
     order: &mut Vec<String>,
@@ -261,6 +283,16 @@ async fn load_step(
             eprintln!("worker: predecoded {} in {:?}", card.title, t.elapsed());
             return Some(JobResult::PreDecoded { card, staged });
         }
+        Job::Library => match account {
+            Some(a) => a
+                .get_library_playlists(Some(25))
+                .await
+                .map(|list| {
+                    JobResult::Library(list.into_iter().map(|p| (p.playlist_id, p.title)).collect())
+                })
+                .unwrap_or_else(|e| JobResult::Failed(format!("library: {e}"))),
+            None => JobResult::Library(Vec::new()),
+        },
         Job::Download(card) => {
             let settings = fastube_core::Settings::load(&settings_path());
             let dir = settings.download_folder();
