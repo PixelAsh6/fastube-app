@@ -28,6 +28,13 @@ pub enum AudioCmd {
     Volume(f32),
     Seek(Duration),
     Crossfade(Crossfade),
+    /// Some(delay) pauses playback when the delay elapses; None cancels.
+    /// The timer survives track changes.
+    SleepTimer(Option<Duration>),
+    /// Loop a segment of the current track; None disables. Reset per Play.
+    SetAb(Option<(Duration, Duration)>),
+    /// Trim silent lead-in/out when a track starts.
+    SkipSilence(bool),
 }
 
 /// A track ready for playback: mono samples at their own rate.
@@ -59,6 +66,8 @@ pub enum AudioEvent {
     TrackEnded,
     Paused,
     Resumed,
+    /// The sleep timer elapsed and playback paused.
+    SleepFired,
 }
 
 /// Sine-tone track generator for tests and probes.
@@ -115,6 +124,9 @@ struct LoopState {
     paused: bool,
     slot_index: u8,
     position: Duration,
+    sleep_at: Option<Instant>,
+    ab: Option<(Duration, Duration)>,
+    skip_silence: bool,
 }
 
 pub struct AudioEngine {
@@ -149,6 +161,9 @@ impl AudioEngine {
             paused: false,
             slot_index: 0,
             position: Duration::ZERO,
+            sleep_at: None,
+            ab: None,
+            skip_silence: false,
         }));
 
         let loop_state = state.clone();
@@ -184,10 +199,46 @@ impl AudioEngine {
     }
 }
 
+/// Amplitude floor for silence trimming, roughly -66 dBFS.
+const SILENCE_FLOOR: f32 = 5.0e-4;
+
+/// Cut silent lead-in/out so tracks start and end where the music does.
+fn trim_silence(track: &StagedTrack) -> StagedTrack {
+    let rate = track.sample_rate.max(1) as usize;
+    let head = track
+        .samples
+        .iter()
+        .position(|s| s.abs() > SILENCE_FLOOR)
+        .unwrap_or(0);
+    let tail = track
+        .samples
+        .iter()
+        .rposition(|s| s.abs() > SILENCE_FLOOR)
+        .map_or(0, |i| i + 1);
+    if head >= tail {
+        // fully silent: keep as-is rather than emit an empty track
+        return track.clone();
+    }
+    if head == 0 && tail == track.samples.len() {
+        return track.clone();
+    }
+    StagedTrack {
+        duration: Duration::from_secs_f64((tail - head) as f64 / rate as f64),
+        samples: track.samples[head..tail].to_vec(),
+        sample_rate: track.sample_rate,
+        loudness_db: track.loudness_db,
+    }
+}
+
 fn start_slot(players: &[Arc<Player>; 2], state: &mut LoopState, track: &StagedTrack) -> Slot {
     state.slot_index = state.slot_index.wrapping_add(1);
     let player = players[(state.slot_index % 2) as usize].clone();
-    append(&player, track);
+    let track = if state.skip_silence {
+        trim_silence(track)
+    } else {
+        track.clone()
+    };
+    append(&player, &track);
     player.play();
     Slot {
         player,
@@ -219,6 +270,7 @@ fn run_loop(
                         p.clear();
                         p.pause();
                     }
+                    st.ab = None;
                     current = Some(start_slot(&players, &mut st, &track));
                     next = None;
                     fade = None;
@@ -273,6 +325,11 @@ fn run_loop(
                     }
                 }
                 AudioCmd::Crossfade(cf) => state.lock().unwrap().crossfade = cf,
+                AudioCmd::SleepTimer(delay) => {
+                    state.lock().unwrap().sleep_at = delay.map(|d| Instant::now() + d);
+                }
+                AudioCmd::SetAb(seg) => state.lock().unwrap().ab = seg,
+                AudioCmd::SkipSilence(on) => state.lock().unwrap().skip_silence = on,
             }
         }
 
@@ -341,6 +398,45 @@ fn run_loop(
         if fade.is_none() && next.is_none() && current.as_ref().is_some_and(|c| c.player.empty()) {
             current = None;
             let _ = event_tx.send(AudioEvent::TrackEnded);
+        }
+
+        // sleep timer: pause at the deadline, keep position for resume
+        let paused_now = {
+            let mut st = state.lock().unwrap();
+            let due = st
+                .sleep_at
+                .is_some_and(|at| Instant::now() >= at && !st.paused);
+            if due {
+                st.sleep_at = None;
+                st.paused = true;
+            }
+            due
+        };
+        if paused_now {
+            for p in &players {
+                p.pause();
+            }
+            for slot in current.iter_mut().chain(next.iter_mut()) {
+                slot.paused_at = Some(slot.started.elapsed());
+            }
+            let _ = event_tx.send(AudioEvent::Paused);
+            let _ = event_tx.send(AudioEvent::SleepFired);
+        }
+
+        // A-B repeat: jump back to A once past B
+        if !paused {
+            let ab = state.lock().unwrap().ab;
+            let past_b = match (current.as_ref(), ab) {
+                (Some(slot), Some((_, b))) => {
+                    slot.position() >= b && slot.position() < slot.duration
+                }
+                _ => false,
+            };
+            if past_b && let (Some(a), Some(cur)) = (ab.map(|s| s.0), current.as_mut()) {
+                let _ = cur.player.try_seek(a);
+                cur.started = Instant::now() - a;
+                cur.paused_at = cur.paused_at.map(|_| a.min(cur.duration));
+            }
         }
 
         // publish position for the UI

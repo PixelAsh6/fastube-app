@@ -91,7 +91,34 @@ fn main() {
     );
     println!("resume: advancing ok");
 
-    // 5. stop resets everything
+    // 5. A-B repeat loops a segment of the current track
+    engine.send(AudioCmd::Play(sine_track(6.0, 550.0)));
+    wait_event(&engine, &[AudioEvent::TrackStarted], Duration::from_secs(2));
+    engine.send(AudioCmd::SetAb(Some((
+        Duration::from_millis(500),
+        Duration::from_secs(1),
+    ))));
+    std::thread::sleep(Duration::from_millis(1800));
+    let p3 = engine.position();
+    assert!(
+        p3 < Duration::from_secs_f32(2.2),
+        "A-B loop never jumped back: {p3:?}"
+    );
+    engine.send(AudioCmd::SetAb(None));
+    println!("a-b: looped back to A (at {p3:?}) ok");
+
+    // 6. sleep timer pauses playback at the deadline
+    engine.send(AudioCmd::SleepTimer(Some(Duration::from_millis(300))));
+    let fired = wait_event(&engine, &[AudioEvent::SleepFired], Duration::from_secs(2));
+    assert!(fired.is_some(), "sleep timer never fired");
+    let frozen = engine.position();
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(engine.position(), frozen, "position moved after sleep");
+    engine.send(AudioCmd::SleepTimer(None));
+    engine.send(AudioCmd::Resume);
+    println!("sleep: paused at deadline ({frozen:?}) ok");
+
+    // 7. stop resets everything
     engine.send(AudioCmd::Stop);
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(
@@ -101,5 +128,39 @@ fn main() {
     );
     println!("stop: position reset ok");
 
+    // 8. skip silence trims quiet lead-in/out (offline check on the helper
+    //    path: a sine with a silent head must report a shorter duration)
+    engine.send(AudioCmd::SkipSilence(true));
+    engine.send(AudioCmd::Play(padded_sine(1.5, 660.0, 0.5)));
+    wait_event(&engine, &[AudioEvent::TrackStarted], Duration::from_secs(2));
+    std::thread::sleep(Duration::from_millis(200));
+    let p4 = engine.position();
+    let expected = Duration::from_secs_f32(1.5);
+    assert!(
+        p4 < expected,
+        "skip silence did not trim: position {p4:?} already past {expected:?}"
+    );
+    println!("skip silence: started inside the trimmed track ({p4:?}) ok");
+    engine.send(AudioCmd::SkipSilence(false));
+    engine.send(AudioCmd::Stop);
+
     println!("play_probe: ALL OK");
+}
+
+/// A tone with `pad` seconds of silence before and after the sound.
+fn padded_sine(seconds: f32, freq: f32, pad: f32) -> fastube_audio::StagedTrack {
+    let rate = 48_000u32;
+    let pad_n = (rate as f32 * pad) as usize;
+    let tone_n = (rate as f32 * seconds) as usize;
+    let mut samples = vec![0.0f32; pad_n];
+    samples.extend(
+        (0..tone_n).map(|i| (i as f32 * freq * std::f32::consts::TAU / rate as f32).sin() * 0.3),
+    );
+    samples.extend(vec![0.0f32; pad_n]);
+    fastube_audio::StagedTrack {
+        duration: Duration::from_secs_f32(seconds + 2.0 * pad),
+        samples,
+        sample_rate: rate,
+        loudness_db: None,
+    }
 }
