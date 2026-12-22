@@ -60,11 +60,11 @@ fn card_id(item: &Value) -> (Option<String>, Option<String>, Option<String>) {
 }
 
 fn card_thumbnail(item: &Value) -> Option<String> {
-    item["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]
-        .as_array()
-        .and_then(|t| t.last())
-        .and_then(|t| t["url"].as_str())
-        .map(str::to_owned)
+    // shared parser covers thumbnail.musicThumbnailRenderer, direct
+    // thumbnail.thumbnails and the library-grid thumbnailRenderer shape
+    crate::parsers::parse_thumbnails(item)
+        .last()
+        .map(|t| t.url.clone())
 }
 
 /// Build a card from whichever renderer shape is present: a responsive list

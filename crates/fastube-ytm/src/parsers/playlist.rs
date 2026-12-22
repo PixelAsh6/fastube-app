@@ -87,9 +87,13 @@ fn parse_playlist_item(item: &Value) -> Option<PlaylistSummary> {
     })
 }
 
-/// Parse thumbnails from a renderer.
+/// Parse thumbnails from a renderer. Every known nesting: direct
+/// thumbnail.thumbnails, thumbnail.musicThumbnailRenderer..., and the
+/// library-grid shape under thumbnailRenderer.musicThumbnailRenderer...
 pub fn parse_thumbnails(data: &Value) -> Vec<Thumbnail> {
-    let thumbs = nav_array(data, paths::THUMBNAILS).or_else(|| nav_array(data, paths::THUMBNAIL));
+    let thumbs = nav_array(data, paths::THUMBNAILS)
+        .or_else(|| nav_array(data, paths::THUMBNAIL))
+        .or_else(|| nav_array(data, paths::THUMBNAIL_RENDERER));
 
     let thumbs = match thumbs {
         Some(arr) => arr,

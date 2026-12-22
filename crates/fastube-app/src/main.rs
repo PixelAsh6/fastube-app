@@ -78,6 +78,8 @@ struct FasTubeApp {
     textures: std::collections::HashMap<String, egui::TextureHandle>,
     /// Art urls already requested from the worker.
     art_requested: std::collections::HashSet<String>,
+    /// Art fetch failure counts per url; after 3 tries the tile stays tint.
+    art_attempts: std::collections::HashMap<String, u8>,
     /// Next track staged into the engine for gapless handover; promoted
     /// to `current` on the engine's end-of-track events.
     pending_staged: Option<(SearchCard, Duration)>,
@@ -141,6 +143,7 @@ impl FasTubeApp {
             search_focused: false,
             textures: Default::default(),
             art_requested: Default::default(),
+            art_attempts: Default::default(),
             pending_staged: None,
             current: None,
             playing: false,
@@ -352,6 +355,17 @@ impl FasTubeApp {
                     let handle = ctx.load_texture(format!("art:{url}"), image, Default::default());
                     self.textures.insert(url, handle);
                 }
+                Ok(JobResult::ArtFailed { url }) => {
+                    // retry a bounded number of times, then leave the tint
+                    // tile in place (transient network hiccups recover,
+                    // dead urls stop burning requests). The url stays in
+                    // art_requested throughout so render never re-fires.
+                    let tries = self.art_attempts.entry(url.clone()).or_insert(0);
+                    if *tries < 3 {
+                        *tries += 1;
+                        let _ = self.worker.jobs_tx.send(Job::Image(url));
+                    }
+                }
                 Ok(JobResult::Queue(items)) => {
                     self.radio_pending = false;
                     // a station/loop-back radio answer must not repeat the
@@ -475,17 +489,25 @@ impl FasTubeApp {
 
     /// Paint album art for `url` inside `rect`; uploads and caches textures
     /// on demand (the tinted tile below stays visible while fetching).
+    /// UVs are normalized 0..1 with a center crop so any source aspect
+    /// fills the rect without distortion.
     fn art(&mut self, ui: &mut egui::Ui, rect: egui::Rect, url: Option<&str>, _radius: u8) {
         let Some(url) = url else {
             return;
         };
         if let Some(handle) = self.textures.get(url) {
-            ui.painter().image(
-                handle.id(),
-                rect,
-                egui::Rect::from_min_size(egui::Pos2::ZERO, rect.size()),
-                egui::Color32::WHITE,
-            );
+            let tsz = handle.resolution_vec2();
+            let tex_aspect = tsz.x / tsz.y.max(1.0);
+            let rect_aspect = rect.width() / rect.height().max(1.0);
+            let uv = if tex_aspect > rect_aspect {
+                let u = rect_aspect / tex_aspect;
+                egui::Rect::from_min_size(egui::pos2((1.0 - u) * 0.5, 0.0), egui::vec2(u, 1.0))
+            } else {
+                let v = tex_aspect / rect_aspect;
+                egui::Rect::from_min_size(egui::pos2(0.0, (1.0 - v) * 0.5), egui::vec2(1.0, v))
+            };
+            ui.painter()
+                .image(handle.id(), rect, uv, egui::Color32::WHITE);
         } else if self.art_requested.insert(url.to_owned()) {
             let _ = self.worker.jobs_tx.send(Job::Image(url.to_owned()));
         }
@@ -932,6 +954,15 @@ fn sidebar(app: &mut FasTubeApp, ui: &mut egui::Ui) {
                     ui.painter().rect_filled(art, 6.0, PANEL2);
                     if !thumb.is_empty() {
                         app.art(ui, art, Some(thumb.as_str()), 6);
+                    } else {
+                        let letter = title.chars().next().unwrap_or('#').to_string();
+                        ui.painter().text(
+                            art.center(),
+                            egui::Align2::CENTER_CENTER,
+                            letter,
+                            egui::FontId::proportional(14.0),
+                            DIM,
+                        );
                     }
                     ui.painter().text(
                         egui::pos2(r.left() + 52.0, r.center().y),
@@ -993,9 +1024,14 @@ fn queue_drawer(app: &mut FasTubeApp, ui: &mut egui::Ui, screen_w: f32) {
                         .horizontal(|ui| {
                             ui.set_min_width(ui.available_width());
                             let (r, _) = ui
-                                .allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
-                            note_icon(ui.painter(), r, if playable { DIM } else { line() });
-                            ui.add_space(4.0);
+                                .allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
+                            if let Some(url) = &card.thumbnail {
+                                ui.painter().rect_filled(r, 4.0, PANEL2);
+                                app.art(ui, r, Some(url), 4);
+                            } else {
+                                note_icon(ui.painter(), r, if playable { DIM } else { line() });
+                            }
+                            ui.add_space(6.0);
                             ui.vertical(|ui| {
                                 ui.label(
                                     egui::RichText::new(&card.title)

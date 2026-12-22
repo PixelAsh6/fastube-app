@@ -70,6 +70,11 @@ pub enum JobResult {
         height: usize,
         rgba: Vec<u8>,
     },
+    /// Artwork fetch or decode failed; the UI may retry a bounded number
+    /// of times. Separate from Failed so it never triggers track skips.
+    ArtFailed {
+        url: String,
+    },
     Failed(String),
 }
 
@@ -319,18 +324,19 @@ async fn load_step(
                     Ok(b) => b.to_vec(),
                     Err(e) => {
                         eprintln!("worker: art fetch failed: {e}");
-                        return None;
+                        return Some(JobResult::ArtFailed { url });
                     }
                 },
                 Err(e) => {
                     eprintln!("worker: art fetch failed: {e}");
-                    return None;
+                    return Some(JobResult::ArtFailed { url });
                 }
             };
             match image::load_from_memory(&bytes) {
                 Ok(img) => {
                     let rgba = img.to_rgba8();
                     let (width, height) = (rgba.width() as usize, rgba.height() as usize);
+                    eprintln!("worker: art ok {}x{}", width, height);
                     return Some(JobResult::Art {
                         url,
                         width,
@@ -340,7 +346,7 @@ async fn load_step(
                 }
                 Err(e) => {
                     eprintln!("worker: art decode failed: {e}");
-                    return None;
+                    return Some(JobResult::ArtFailed { url });
                 }
             }
         }

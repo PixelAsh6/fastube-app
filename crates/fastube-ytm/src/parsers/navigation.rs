@@ -64,6 +64,15 @@ pub mod paths {
         PathSegment::Key("thumbnails"),
     ];
 
+    /// Library grid items (musicTwoRowItemRenderer) nest the renderer one
+    /// level deeper, under "thumbnailRenderer" instead of "thumbnail".
+    pub const THUMBNAIL_RENDERER: &[PathSegment] = &[
+        PathSegment::Key("thumbnailRenderer"),
+        PathSegment::Key("musicThumbnailRenderer"),
+        PathSegment::Key("thumbnail"),
+        PathSegment::Key("thumbnails"),
+    ];
+
     pub const TITLE_TEXT: &[PathSegment] = &[
         PathSegment::Key("title"),
         PathSegment::Key("runs"),
