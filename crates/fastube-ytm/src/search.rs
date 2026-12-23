@@ -17,6 +17,18 @@ pub struct SearchCard {
     pub thumbnail: Option<String>,
     /// width/height of the best thumbnail; 16:9 marks video-style cards
     pub aspect: Option<f32>,
+    /// "3:42" style duration when the source row carries one
+    pub duration: Option<String>,
+}
+
+/// A bare m:ss / h:mm:ss cell is a duration column, not subtitle text.
+fn duration_like(text: &str) -> Option<String> {
+    let t = text.trim();
+    let ok = !t.is_empty()
+        && t.chars().all(|c| c.is_ascii_digit() || c == ':')
+        && t.matches(':').count() == 1
+        && t.ends_with(|c: char| c.is_ascii_digit());
+    ok.then(|| t.to_string())
 }
 
 /// Everything a plain search returned, grouped by the shelf titles YouTube
@@ -128,6 +140,7 @@ pub fn card_from_any(renderer: &Value) -> Option<SearchCard> {
             playlist_id,
             thumbnail,
             aspect,
+            duration: None,
         });
     }
     None
@@ -142,11 +155,22 @@ fn card_from_item(item: &Value) -> Option<SearchCard> {
     if title.is_empty() {
         return None;
     }
+    let mut duration = None;
     let subtitle = columns
         .iter()
         .skip(1)
-        .map(runs_text)
-        .filter(|s| !s.is_empty())
+        .filter_map(|c| {
+            let t = runs_text(c);
+            if t.is_empty() {
+                return None;
+            }
+            // a bare m:ss cell is the duration column
+            if let Some(d) = duration_like(&t) {
+                duration = Some(d);
+                return None;
+            }
+            Some(t)
+        })
         .collect::<Vec<_>>()
         .join(" · ");
     let (video_id, browse_id, playlist_id) = card_id(item);
@@ -159,6 +183,7 @@ fn card_from_item(item: &Value) -> Option<SearchCard> {
         playlist_id,
         thumbnail,
         aspect,
+        duration,
     })
 }
 
@@ -198,6 +223,7 @@ fn card_from_top(item: &Value) -> Option<SearchCard> {
         playlist_id,
         thumbnail,
         aspect,
+        duration: None,
     })
 }
 

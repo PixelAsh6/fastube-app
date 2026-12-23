@@ -270,6 +270,7 @@ async fn load_step(
                                 browse_id: None,
                                 thumbnail: i.thumbnail,
                                 aspect: None,
+                                duration: i.duration,
                             })
                             .filter(|c| c.video_id.is_some())
                             .collect(),

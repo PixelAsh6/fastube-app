@@ -97,6 +97,7 @@ fn shelf_from_carousel(section: &Value) -> Option<Shelf> {
                     .map(str::to_owned),
                 thumbnail: None,
                 aspect: None,
+                duration: None,
             });
         }
     }
