@@ -663,6 +663,21 @@ impl FasTubeApp {
     /// UVs are normalized 0..1 with a center crop so any source aspect
     /// fills the rect, corners are iOS-style squircles.
     fn art(&mut self, ui: &mut egui::Ui, rect: egui::Rect, url: Option<&str>, _radius: u8) {
+        self.art_rounded(ui, rect, url, squircle_radius(rect));
+    }
+
+    /// Same lazy fetch + center-crop, but cropped to a full circle (the
+    /// account avatar in the title strip).
+    fn art_circle(&mut self, ui: &mut egui::Ui, rect: egui::Rect, url: Option<&str>) {
+        self.art_rounded(
+            ui,
+            rect,
+            url,
+            (rect.width() * 0.5).min(u8::MAX as f32) as u8,
+        );
+    }
+
+    fn art_rounded(&mut self, ui: &mut egui::Ui, rect: egui::Rect, url: Option<&str>, radius: u8) {
         let Some(url) = url else {
             return;
         };
@@ -684,7 +699,7 @@ impl FasTubeApp {
                 // fitting would letterbox the tile
                 .maintain_aspect_ratio(false)
                 .fit_to_exact_size(rect.size())
-                .corner_radius(squircle_radius(rect));
+                .corner_radius(radius);
             ui.put(rect, img);
         } else if self.art_requested.insert(url.to_owned()) {
             let _ = self.worker.jobs_tx.send(Job::Image(url.to_owned()));
@@ -958,27 +973,16 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             } else {
                 app.expanded_width
             };
-            // left block = the sidebar's exact rule (same gradient, same black
-            // wash) so no seam shows at the 44px line; hamburger, logo and
-            // wordmark sit on the SAME surface as the sidebar below
+            // ZONE RULE: the one window-wide gradient is painted once in
+            // update(); zones never repaint it (a 44px repaint would run the
+            // whole warm-to-black cycle inside the strip and seam against the
+            // content below). The sidebar zone adds only its 5% wash:
             let left_rect = egui::Rect::from_min_max(
                 row_rect.left_top(),
                 egui::pos2(side_w, row_rect.bottom()),
             );
-            paint_gradient(ui.painter(), app, left_rect, 0.0);
             ui.painter()
                 .rect_filled(left_rect, 0.0, egui::Color32::from_black_alpha(10));
-            // the rest of the row = the content's exact rule (plain window
-            // gradient), so it reads as the main screen's top strip
-            paint_gradient(
-                ui.painter(),
-                app,
-                egui::Rect::from_min_max(
-                    egui::pos2(side_w, row_rect.top()),
-                    row_rect.right_bottom(),
-                ),
-                0.0,
-            );
             // title-bar backdrop: ui.interact handles events WITHOUT
             // advancing the layout cursor (an allocate here would swallow
             // the whole panel and squeeze every other panel out)
@@ -1041,7 +1045,7 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 // search pill: whole surface clickable, borderless text field,
                 // stretching toward the window strip so no dead band sits
                 // between them
-                let search_w = (ui.available_width() - 184.0).max(220.0);
+                let search_w = (ui.available_width() - 164.0).max(220.0);
                 let (pill_r, pill_resp) =
                     ui.allocate_exact_size(egui::vec2(search_w, 30.0), egui::Sense::click());
                 ui.painter().rect_filled(
@@ -1094,7 +1098,7 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             // window strip: rounded-left rectangle with the account pfp right
             // beside the three window buttons; sized so nothing dead-spaces
             // left of the pfp
-            let strip_w = 170.0;
+            let strip_w = 152.0;
             let strip = egui::Rect::from_min_max(
                 egui::pos2(row_rect.right() - strip_w, row_rect.top()),
                 row_rect.right_bottom(),
@@ -1113,7 +1117,7 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             // account button: real pfp (worker-fetched avatar) when loaded,
             // initials circle until then; opens the settings menu
             let pfp = egui::Rect::from_center_size(
-                egui::pos2(strip.right() - 8.0 - 3.0 * 38.0 - 18.0, row_rect.center().y),
+                egui::pos2(strip.right() - 8.0 - 3.0 * 33.0 - 22.0, row_rect.center().y),
                 egui::vec2(28.0, 28.0),
             );
             let pfp_resp = ui.interact(pfp, egui::Id::unique("pfp"), egui::Sense::click());
@@ -1125,11 +1129,12 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 line()
             };
             // ONLY the account-menu avatar belongs here: no playlist-cover
-            // fallbacks (that painted the Liked Music thumbs-up as the pfp)
+            // fallbacks (that painted the Liked Music thumbs-up as the pfp).
+            // The avatar is a CIRCLE, matching the ring.
             let pfp_thumb = app.account.as_ref().and_then(|(_, t)| t.clone());
             if let Some(thumb) = pfp_thumb {
                 ui.painter().circle_filled(pfp.center(), 14.0, PANEL2);
-                app.art(ui, pfp, Some(&thumb), 4);
+                app.art_circle(ui, pfp, Some(&thumb));
             } else {
                 let initial = app
                     .account
@@ -1167,10 +1172,10 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             {
                 let r = egui::Rect::from_min_size(
                     egui::pos2(
-                        strip.right() - 8.0 - (i + 1) as f32 * 38.0,
-                        row_rect.top() + 4.0,
+                        strip.right() - 8.0 - (i + 1) as f32 * 33.0,
+                        row_rect.top() + 7.0,
                     ),
-                    egui::vec2(36.0, 30.0),
+                    egui::vec2(30.0, 30.0),
                 );
                 let resp =
                     ui.interact(r, egui::Id::unique("tbtn").with(kind), egui::Sense::click());
@@ -1183,9 +1188,11 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                         ui.painter().rect_filled(r, 6.0, FG.gamma_multiply(0.08));
                     }
                 }
+                // the close glyph reads bigger; the rest share one box
+                let glyph = if kind == 0 { 15.0 } else { 12.0 };
                 icon(
                     ui.painter(),
-                    egui::Rect::from_center_size(r.center(), egui::vec2(12.0, 12.0)),
+                    egui::Rect::from_center_size(r.center(), egui::vec2(glyph, glyph)),
                     col,
                 );
                 if !resp.clicked() {
@@ -1475,9 +1482,7 @@ fn queue_overlay(
         .show(ctx, |ui| {
             ui.set_clip_rect(rect);
             ui.set_min_size(rect.size());
-            // the sidebar's exact gradient rule: window art gradient plus a
-            // subtle black wash, never a flat opaque black
-            paint_gradient(ui.painter(), app, rect, 0.0);
+            // sidebar zone rule: the window gradient behind + the 5% wash
             ui.painter()
                 .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(10));
             let top = rect.shrink2(egui::vec2(14.0, 18.0));
@@ -1571,7 +1576,7 @@ fn lyrics_overlay(app: &mut FasTubeApp, ctx: &egui::Context, screen: egui::Rect,
         .show(ctx, |ui| {
             ui.set_clip_rect(rect);
             ui.set_min_size(rect.size());
-            paint_gradient(ui.painter(), app, rect, 0.0);
+            // sidebar zone rule: the window gradient behind + the 5% wash
             ui.painter()
                 .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(10));
             let top = rect.shrink2(egui::vec2(24.0, 18.0));
@@ -1920,11 +1925,11 @@ fn leave_fullscreen(app: &mut FasTubeApp, ctx: &egui::Context) {
 /// F or the player bar's corner button; left by the top-left X, F, or Esc.
 fn fullscreen_view(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     egui::CentralPanel::default()
-        .frame(egui::Frame::default().fill(BG))
+        .frame(egui::Frame::default().fill(egui::Color32::TRANSPARENT))
         .show(ui, |ui| {
             let screen = ui.max_rect();
             let p = ui.painter().clone();
-            paint_gradient(&p, app, screen, 0.0);
+            // the window-wide gradient from update() shows through
 
             // window controls, top right: the X that leaves fullscreen is
             // the first button (no top bar in fullscreen)
