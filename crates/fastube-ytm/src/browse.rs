@@ -38,6 +38,8 @@ pub enum ShelfKind {
     VideoCards,
     /// mood / navigation buttons
     Chips,
+    /// explore quick tiles (New releases / Charts / Moods & genres)
+    Tiles,
 }
 
 fn shelf_from_carousel(section: &Value) -> Option<Shelf> {
@@ -170,8 +172,56 @@ fn section_shelves(body: &Value) -> Vec<Shelf> {
         if let Some(shelf) = shelf_from_list(&section) {
             out.push(shelf);
         }
+        if let Some(shelf) = shelf_from_tiles(&section) {
+            out.push(shelf);
+        }
     }
     out
+}
+
+/// Explore's big quick tiles (New releases / Charts / Moods & genres):
+/// a musicTileShelfRenderer of navigation tiles.
+fn shelf_from_tiles(section: &Value) -> Option<Shelf> {
+    let t = section.get("musicTileShelfRenderer")?;
+    let mut items = Vec::new();
+    for content in t["tiles"].as_array().cloned().unwrap_or_default() {
+        let tile = content
+            .get("musicTileShelfItemRenderer")
+            .or_else(|| content.get("musicNavigationButtonRenderer"))?;
+        let title = tile["title"]["runs"][0]["text"]
+            .as_str()
+            .or_else(|| tile["buttonText"]["runs"][0]["text"].as_str())
+            .unwrap_or_default();
+        if title.is_empty() {
+            continue;
+        }
+        let endpoint = &tile["navigationEndpoint"];
+        items.push(Card {
+            title: title.to_owned(),
+            subtitle: String::new(),
+            video_id: None,
+            browse_id: endpoint["browseEndpoint"]["browseId"]
+                .as_str()
+                .map(str::to_owned),
+            playlist_id: endpoint["watchPlaylistEndpoint"]["playlistId"]
+                .as_str()
+                .map(str::to_owned),
+            thumbnail: None,
+            aspect: None,
+            duration: None,
+        });
+    }
+    if items.is_empty() {
+        return None;
+    }
+    Some(Shelf {
+        title: String::new(),
+        eyebrow: String::new(),
+        kind: ShelfKind::Tiles,
+        items,
+        browse_id: None,
+        playlist_id: None,
+    })
 }
 
 /// The home feed: rows of mixes, albums, artists, playlists.

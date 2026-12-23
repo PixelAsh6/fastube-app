@@ -49,6 +49,11 @@ pub struct Settings {
     pub show_idle_player_bar: bool,
     /// Remembered expanded sidebar width; None = the 210 default.
     pub sidebar_width: Option<f32>,
+    /// Remembered queue panel width; None = the 300 default.
+    pub queue_width: Option<f32>,
+    /// Accent tint override (hex like "#9a52ff"); None = brand purple when
+    /// idle, art-sampled color while playing.
+    pub accent_tint: Option<String>,
 }
 
 impl Default for Settings {
@@ -64,6 +69,8 @@ impl Default for Settings {
             radio_autoplay: true,
             show_idle_player_bar: false,
             sidebar_width: None,
+            queue_width: None,
+            accent_tint: None,
         }
     }
 }
