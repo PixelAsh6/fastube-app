@@ -13,12 +13,14 @@ use raw_window_handle::HasWindowHandle;
 use worker::{Job, JobResult, Worker};
 
 // design tokens (mock v2.5, dark theme)
-const BG: egui::Color32 = egui::Color32::from_rgb(0x0c, 0x0c, 0x12);
-const PANEL: egui::Color32 = egui::Color32::from_rgb(0x13, 0x13, 0x1b);
-const PANEL2: egui::Color32 = egui::Color32::from_rgb(0x19, 0x19, 0x24);
-const FG: egui::Color32 = egui::Color32::from_rgb(0xed, 0xed, 0xf4);
-const DIM: egui::Color32 = egui::Color32::from_rgb(0x9c, 0x9c, 0xae);
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(0xe8, 0x62, 0x4c);
+// palette aligned with the Aeri (ytm-rs) reference: warm purple-tinted darks,
+// brighter dim text, YT-red accent
+const BG: egui::Color32 = egui::Color32::from_rgb(0x0c, 0x0a, 0x0e);
+const PANEL: egui::Color32 = egui::Color32::from_rgb(0x14, 0x10, 0x1a);
+const PANEL2: egui::Color32 = egui::Color32::from_rgb(0x1c, 0x18, 0x20);
+const FG: egui::Color32 = egui::Color32::from_rgb(0xf2, 0xf0, 0xf5);
+const DIM: egui::Color32 = egui::Color32::from_rgb(0xb2, 0xac, 0xba);
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(0xff, 0x30, 0x48);
 
 fn line() -> egui::Color32 {
     egui::Color32::from_white_alpha(23)
@@ -176,14 +178,14 @@ impl FasTubeApp {
             repeat: fastube_core::queue::Repeat::Off,
             art_colors: Default::default(),
             primary: None,
-            expanded_width: settings.sidebar_width.unwrap_or(210.0).clamp(180.0, 420.0),
+            expanded_width: settings.sidebar_width.unwrap_or(236.0).clamp(180.0, 420.0),
             settings_open: false,
             carousel: Default::default(),
             sort_mode: 0,
             find: String::new(),
             lyrics_open: false,
             panel_anim: 0.0,
-            sidebar_anim: settings.sidebar_width.unwrap_or(210.0).clamp(180.0, 420.0),
+            sidebar_anim: settings.sidebar_width.unwrap_or(236.0).clamp(180.0, 420.0),
             settings_pane: 1,
             queue_drag_width: settings.queue_width.unwrap_or(300.0).clamp(240.0, 440.0),
             accent_tint: settings.accent_tint.clone(),
@@ -764,9 +766,18 @@ impl eframe::App for FasTubeApp {
                     self.fullscreen = !self.fullscreen;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
                 }
-                if i.key_pressed(egui::Key::Escape) && self.fullscreen {
-                    self.fullscreen = false;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                // Esc unwinds the topmost layer: settings, then panels, then
+                // fullscreen
+                if i.key_pressed(egui::Key::Escape) {
+                    if self.settings_open {
+                        self.settings_open = false;
+                    } else if self.queue_open || self.lyrics_open {
+                        self.queue_open = false;
+                        self.lyrics_open = false;
+                    } else if self.fullscreen {
+                        self.fullscreen = false;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                    }
                 }
             });
         }
@@ -1424,11 +1435,11 @@ fn queue_overlay(
     // ABOVE the panel, and its gradient continues through the panel below
     let rect = egui::Rect::from_min_max(
         egui::pos2((screen.right() - w).max(screen.left()), screen.top() + 44.0),
-        egui::pos2(screen.right(), screen.bottom() - 88.0),
+        egui::pos2(screen.right(), screen.bottom() - 72.0),
     );
     egui::Area::new(egui::Id::unique("queue-overlay"))
         .fixed_pos(rect.left_top())
-        .order(egui::Order::Middle)
+        .order(egui::Order::Tooltip)
         .anchor(egui::Align2::LEFT_TOP, [rect.left(), rect.top()])
         .show(ctx, |ui| {
             ui.set_clip_rect(rect);
@@ -1462,6 +1473,10 @@ fn queue_overlay(
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(&mut col, |ui| {
+                    // ScrollArea lays out content in two passes and offers a
+                    // zero-width first pass; pin the width or the rows
+                    // collapse into slivers at the panel's left edge
+                    ui.set_min_width(rect.width() - 28.0);
                     for (idx, card) in rows.iter().enumerate() {
                         let hit = panel_song_row(app, ui, card, false);
                         if hit {
@@ -1508,11 +1523,11 @@ fn lyrics_overlay(app: &mut FasTubeApp, ctx: &egui::Context, screen: egui::Rect,
     // same title-bar clearance and sidebar gradient rule as the queue panel
     let rect = egui::Rect::from_min_max(
         egui::pos2((screen.right() - w).max(screen.left()), screen.top() + 44.0),
-        egui::pos2(screen.right(), screen.bottom() - 88.0),
+        egui::pos2(screen.right(), screen.bottom() - 72.0),
     );
     egui::Area::new(egui::Id::unique("lyrics-overlay"))
         .fixed_pos(rect.left_top())
-        .order(egui::Order::Middle)
+        .order(egui::Order::Tooltip)
         .show(ctx, |ui| {
             ui.set_clip_rect(rect);
             ui.set_min_size(rect.size());
@@ -1578,26 +1593,26 @@ const LYRIC_LINES: [&str; 20] = [
 fn panel_song_row(app: &mut FasTubeApp, ui: &mut egui::Ui, card: &SearchCard, now: bool) -> bool {
     let resp = ui
         .horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
+            let (r, _) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
             ui.painter().rect_filled(r, squircle_radius(r), PANEL2);
             if let Some(url) = &card.thumbnail {
                 app.art(ui, r, Some(url), 4);
             } else {
                 note_icon(ui.painter(), r, DIM);
             }
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             ui.vertical(|ui| {
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(&card.title)
-                            .size(12.5)
+                            .size(13.5)
                             .strong()
                             .color(if now { ACCENT } else { FG }),
                     )
                     .truncate(),
                 );
                 ui.add(
-                    egui::Label::new(egui::RichText::new(&card.subtitle).size(11.0).color(DIM))
+                    egui::Label::new(egui::RichText::new(&card.subtitle).size(12.0).color(DIM))
                         .truncate(),
                 );
             });
@@ -1612,20 +1627,28 @@ fn panel_song_row(app: &mut FasTubeApp, ui: &mut egui::Ui, card: &SearchCard, no
 }
 
 /// Aeri-style settings dialog: left category nav, content pane, backdrop.
+/// Backdrop and dialog live in Tooltip-order areas so they sit above the
+/// sliding panels; the dialog is created after the backdrop, so within the
+/// same order it paints on top.
 fn settings_dialog(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
-    // backdrop
-    ui.painter()
-        .rect_filled(ui.max_rect(), 0.0, egui::Color32::from_black_alpha(140));
-    let back = ui.interact(
-        ui.max_rect(),
-        egui::Id::unique("settings-back"),
-        egui::Sense::click(),
-    );
-    if back.clicked() {
-        app.settings_open = false;
-    }
-
     let screen = ui.max_rect();
+    egui::Area::new(egui::Id::unique("settings-back"))
+        .fixed_pos(screen.left_top())
+        .order(egui::Order::Tooltip)
+        .show(ctx, |ui| {
+            ui.set_min_size(screen.size());
+            ui.painter()
+                .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(140));
+            let back = ui.interact(
+                screen,
+                egui::Id::unique("settings-back-click"),
+                egui::Sense::click(),
+            );
+            if back.clicked() {
+                app.settings_open = false;
+            }
+        });
+
     let size = egui::vec2(
         (screen.width() * 0.62).clamp(560.0, 920.0),
         (screen.height() * 0.8).min(620.0),
@@ -1633,7 +1656,7 @@ fn settings_dialog(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context)
     let rect = egui::Rect::from_center_size(screen.center(), size);
     egui::Area::new(egui::Id::unique("settings-dialog"))
         .fixed_pos(rect.left_top())
-        .order(egui::Order::Middle)
+        .order(egui::Order::Tooltip)
         .show(ctx, |ui| {
             ui.set_clip_rect(rect);
             ui.painter()
@@ -1669,8 +1692,7 @@ fn settings_dialog(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context)
                         .color(DIM),
                 );
                 for item in items {
-                    let on = app.settings_pane as usize % names.len() == idx
-                        || (app.settings_pane == 1 && *item == "Appearance");
+                    let on = app.settings_pane as usize % names.len() == idx;
                     let (r, resp) = nav.allocate_exact_size(egui::vec2(nav_w - 24.0, 32.0), egui::Sense::click());
                     if resp.hovered() || on {
                         nav.painter()
@@ -2166,13 +2188,7 @@ fn content(app: &mut FasTubeApp, ui: &mut egui::Ui) {
                 ui.add_space(4.0);
             }
             let Some(page) = app.page.clone() else {
-                ui.add_space(40.0);
-                ui.label(
-                    egui::RichText::new("Loading your home feed...")
-                        .color(DIM)
-                        .size(15.0),
-                );
-                return;
+                return; // no transient loading strings: the worker result repaints in
             };
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -2249,7 +2265,7 @@ fn render_shelf(app: &mut FasTubeApp, ui: &mut egui::Ui, shelf: &Shelf) {
         // three columns x four rows per carousel page, like YouTube
         ShelfKind::SongList => 12,
         ShelfKind::Grid => {
-            let card_w = 150.0;
+            let card_w = 180.0;
             ((avail / (card_w + 14.0)) as usize).max(1)
         }
         // one row of six video cards; chips and tiles render everything
@@ -2370,7 +2386,7 @@ fn render_shelf(app: &mut FasTubeApp, ui: &mut egui::Ui, shelf: &Shelf) {
             ui.add_space(18.0);
         }
         ShelfKind::Grid => {
-            let card_w = 150.0;
+            let card_w = 180.0;
             let per_row = ((avail / (card_w + 14.0)) as usize).max(1);
             let start = app.carousel.get(&key.value()).copied().unwrap_or(0);
             let items = window_slice(&shelf.items, Some(start), per_row * 2);
@@ -3364,11 +3380,11 @@ fn player_bar(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 .inner_margin(egui::Margin::symmetric(0, 0)),
         )
         .resizable(false)
-        .exact_size(88.0)
+        .exact_size(72.0)
         .show(ui, |ui| {
-            ui.set_min_height(88.0);
+            ui.set_min_height(72.0);
             let bar_rect = ui.max_rect();
-            let y_mid = bar_rect.top() + 46.0;
+            let y_mid = bar_rect.top() + 38.0;
 
             // progress line on the top edge, full width, seekable
             let progress = progress_of(app);
