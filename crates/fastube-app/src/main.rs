@@ -1475,8 +1475,9 @@ fn queue_overlay(
                 .show(&mut col, |ui| {
                     // ScrollArea lays out content in two passes and offers a
                     // zero-width first pass; pin the width or the rows
-                    // collapse into slivers at the panel's left edge
-                    ui.set_min_width(rect.width() - 28.0);
+                    // collapse into slivers at the panel's left edge. The
+                    // panel animates from width 0, so clamp above negative.
+                    ui.set_min_width((rect.width() - 28.0).max(0.0));
                     for (idx, card) in rows.iter().enumerate() {
                         let hit = panel_song_row(app, ui, card, false);
                         if hit {
