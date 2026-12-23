@@ -2383,7 +2383,10 @@ fn render_shelf(app: &mut FasTubeApp, ui: &mut egui::Ui, shelf: &Shelf) {
         ui.add_space(1.0);
     }
     let key = egui::Id::unique(&shelf.title).with("carousel");
-    let avail = ui.available_width();
+    // The clip rect = the ScrollArea's VIEWPORT. available_width() here reads
+    // the content ui, whose width remembers last frame's overflow - a ratchet
+    // that inflated cells until the third column crossed the panel border.
+    let avail = ui.clip_rect().width();
     let per_view = match shelf.kind {
         // three columns x four rows per carousel page, like YouTube
         ShelfKind::SongList => 12,
@@ -2884,8 +2887,9 @@ fn shelf_grid(app: &mut FasTubeApp, ui: &mut egui::Ui, title: &str, items: &[Sea
     }
     ui.label(egui::RichText::new(title).heading().strong().color(FG));
     ui.add_space(4.0);
-    let card_w = 150.0;
-    let avail = ui.available_width();
+    let card_w = 180.0;
+    // viewport width (clip rect), not the ratcheting content width
+    let avail = ui.clip_rect().width();
     let per_row = ((avail / (card_w + 14.0)) as usize).max(1);
     // "Listen again" stretches to dozens of entries; two rows keeps the
     // shelf a glance instead of a wall
@@ -2961,8 +2965,9 @@ fn card_widget(
             }
             ui.add_space(4.0);
             // fixed column width keeps the grid gap even no matter how long
-            // a title runs; text clips instead of stretching the cell
-            ui.add(
+            // a title runs; add_sized pins the label galley to the cell
+            ui.add_sized(
+                egui::vec2(w, 18.0),
                 egui::Label::new(
                     egui::RichText::new(&card.title)
                         .size(13.0)
@@ -2971,7 +2976,8 @@ fn card_widget(
                 )
                 .truncate(),
             );
-            ui.add(
+            ui.add_sized(
+                egui::vec2(w, 16.0),
                 egui::Label::new(egui::RichText::new(&card.subtitle).size(11.5).color(DIM))
                     .truncate(),
             );
@@ -3110,8 +3116,11 @@ fn song_row(
             }
             ui.add_space(10.0);
             ui.vertical(|ui| {
-                ui.set_width(w - 66.0);
-                ui.add(
+                // add_sized pins each label to the cell's text width: a bare
+                // set_width on the child does not clamp the label galley, and
+                // an overflowing row then hard-clips at the panel edge
+                ui.add_sized(
+                    egui::vec2(w - 66.0, 18.0),
                     egui::Label::new(
                         egui::RichText::new(&card.title)
                             .size(13.0)
@@ -3120,7 +3129,8 @@ fn song_row(
                     )
                     .truncate(),
                 );
-                ui.add(
+                ui.add_sized(
+                    egui::vec2(w - 66.0, 16.0),
                     egui::Label::new(egui::RichText::new(&card.subtitle).size(11.5).color(DIM))
                         .truncate(),
                 );
