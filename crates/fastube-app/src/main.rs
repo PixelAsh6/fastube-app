@@ -895,14 +895,40 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         .frame(
             egui::Frame::default()
                 .fill(egui::Color32::TRANSPARENT)
-                .inner_margin(egui::Margin::symmetric(10, 6)),
+                .inner_margin(egui::Margin::same(0))
+                .stroke(egui::Stroke::NONE),
         )
         .resizable(false)
+        .exact_size(44.0)
         .show(ui, |ui| {
             let row_rect = ui.max_rect();
-            // the title row floats on the art gradient; the window strip on
-            // the right is its own rounded-left rectangle
-            paint_gradient(ui.painter(), app, row_rect, 0.0);
+            let side_w = if app.collapsed {
+                64.0
+            } else {
+                app.expanded_width
+            };
+            // left block shares the sidebar's gradient so hamburger, logo and
+            // wordmark sit on the SAME row as the title bar
+            paint_gradient(
+                ui.painter(),
+                app,
+                egui::Rect::from_min_max(
+                    row_rect.left_top(),
+                    egui::pos2(side_w, row_rect.bottom()),
+                ),
+                0.05,
+            );
+            // the rest of the row floats on the content gradient; the window
+            // strip on the right is its own rounded-left rectangle
+            paint_gradient(
+                ui.painter(),
+                app,
+                egui::Rect::from_min_max(
+                    egui::pos2(side_w, row_rect.top()),
+                    row_rect.right_bottom(),
+                ),
+                0.0,
+            );
             // title-bar backdrop: ui.interact handles events WITHOUT
             // advancing the layout cursor (an allocate here would swallow
             // the whole panel and squeeze every other panel out)
@@ -934,14 +960,20 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             };
 
             // nav block + search pill sit on the content side, past the
-            // sidebar edge (the sidebar owns hamburger, logo, wordmark)
-            ui.horizontal(|ui| {
-                let side_w = if app.collapsed {
-                    64.0
-                } else {
-                    app.expanded_width
-                };
-                let jump = (side_w + 6.0 - ui.cursor().left()).max(10.0);
+            // sidebar edge
+            let nav_rect = row_rect.shrink2(egui::vec2(10.0, 6.0));
+            let mut nav_ui = ui.new_child(egui::UiBuilder::new().max_rect(nav_rect));
+            nav_ui.horizontal(|ui| {
+                if icon_button(ui, 30.0, hamburger_icon) {
+                    app.collapsed = !app.collapsed;
+                }
+                if !app.collapsed {
+                    let (logo_r, _) =
+                        ui.allocate_exact_size(egui::vec2(30.0, 22.0), egui::Sense::hover());
+                    logo_mark(ui.painter(), logo_r);
+                    ui.label(egui::RichText::new("FasTUBE").strong().size(16.0).color(FG));
+                }
+                let jump = (side_w + 6.0 - ui.cursor().left()).max(6.0);
                 ui.add_space(jump);
                 if btn(ui, !app.back.is_empty(), |p, r, c| chevron(p, r, c, true)) {
                     app.go_back();
@@ -1140,13 +1172,16 @@ fn sidebar(app: &mut FasTubeApp, ui: &mut egui::Ui) {
         .frame(
             egui::Frame::default()
                 .fill(BG)
-                .inner_margin(egui::Margin::symmetric(10, 4)),
+                .inner_margin(egui::Margin::same(0))
+                .stroke(egui::Stroke::NONE),
         )
         .show(ui, |ui| {
             // the sidebar shares the art gradient, 5% darker than the
-            // content; hamburger, logo and wordmark live on it
+            // content; gradient covers the full panel, no margin ring
             let rect = ui.max_rect();
             paint_gradient(ui.painter(), app, rect, 0.05);
+            let inner = rect.shrink2(egui::vec2(10.0, 4.0));
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
 
             let item = |ui: &mut egui::Ui,
                         app: &mut FasTubeApp,
@@ -1161,8 +1196,13 @@ fn sidebar(app: &mut FasTubeApp, ui: &mut egui::Ui) {
                         .allocate_exact_size(egui::vec2(width, icon_r + 8.0), egui::Sense::click());
                     let col = if active { FG } else { DIM };
                     if resp.hovered() || active {
+                        let pill = if active {
+                            PANEL2
+                        } else {
+                            egui::Color32::from_white_alpha(16)
+                        };
                         ui.painter()
-                            .rect_filled(r.shrink2(egui::vec2(4.0, 2.0)), 8.0, PANEL2);
+                            .rect_filled(r.shrink2(egui::vec2(4.0, 2.0)), 8.0, pill);
                     }
                     icon(
                         ui.painter(),
@@ -1176,7 +1216,12 @@ fn sidebar(app: &mut FasTubeApp, ui: &mut egui::Ui) {
                     let (r, resp) = ui
                         .allocate_exact_size(egui::vec2(width - 20.0, 34.0), egui::Sense::click());
                     if resp.hovered() || active {
-                        ui.painter().rect_filled(r, 8.0, PANEL2);
+                        let pill = if active {
+                            PANEL2
+                        } else {
+                            egui::Color32::from_white_alpha(16)
+                        };
+                        ui.painter().rect_filled(r, 8.0, pill);
                     }
                     icon(
                         ui.painter(),
@@ -1199,37 +1244,25 @@ fn sidebar(app: &mut FasTubeApp, ui: &mut egui::Ui) {
                 }
             };
 
-            // top: hamburger (always) + logo and wordmark (expanded only)
-            ui.horizontal(|ui| {
-                if icon_button(ui, 30.0, hamburger_icon) {
-                    app.collapsed = !app.collapsed;
-                }
-                if !app.collapsed {
-                    let (logo_r, _) =
-                        ui.allocate_exact_size(egui::vec2(30.0, 22.0), egui::Sense::hover());
-                    logo_mark(ui.painter(), logo_r);
-                    ui.label(egui::RichText::new("FasTUBE").strong().size(16.0).color(FG));
-                }
-            });
-            ui.add_space(8.0);
+            ui.add_space(4.0);
             ui.spacing_mut().item_spacing.y = 2.0;
 
-            item(ui, app, "Home", home_icon, is_home, &mut |app| {
+            item(&mut ui, app, "Home", home_icon, is_home, &mut |app| {
                 if !matches!(app.page, Some(Page::Home(_))) {
                     app.status = "loading home...".into();
                     let _ = app.worker.jobs_tx.send(Job::Home);
                 }
             });
-            item(ui, app, "Explore", compass_icon, false, &mut |app| {
+            item(&mut ui, app, "Explore", compass_icon, false, &mut |app| {
                 app.status = "loading explore...".into();
                 let _ = app.worker.jobs_tx.send(Job::Explore);
             });
-            item(ui, app, "Library", library_icon, false, &mut |app| {
+            item(&mut ui, app, "Library", library_icon, false, &mut |app| {
                 if !matches!(app.page, Some(Page::Library)) {
                     app.push_page(Page::Library);
                 }
             });
-            separator(ui, width);
+            separator(&mut ui, width);
 
             if !app.library.is_empty() && !app.collapsed {
                 ui.label(
@@ -1244,7 +1277,8 @@ fn sidebar(app: &mut FasTubeApp, ui: &mut egui::Ui) {
                     let (r, resp) = ui
                         .allocate_exact_size(egui::vec2(width - 20.0, 44.0), egui::Sense::click());
                     if resp.hovered() {
-                        ui.painter().rect_filled(r, 8.0, PANEL2);
+                        ui.painter()
+                            .rect_filled(r, 8.0, egui::Color32::from_white_alpha(16));
                     }
                     let art = egui::Rect::from_center_size(
                         egui::pos2(r.left() + 26.0, r.center().y),
@@ -1252,7 +1286,7 @@ fn sidebar(app: &mut FasTubeApp, ui: &mut egui::Ui) {
                     );
                     ui.painter().rect_filled(art, squircle_radius(art), PANEL2);
                     if !thumb.is_empty() {
-                        app.art(ui, art, Some(thumb.as_str()), 6);
+                        app.art(&mut ui, art, Some(thumb.as_str()), 6);
                     } else {
                         let letter = title.chars().next().unwrap_or('#').to_string();
                         ui.painter().text(
@@ -1286,13 +1320,16 @@ fn sidebar(app: &mut FasTubeApp, ui: &mut egui::Ui) {
                     let (r, resp) =
                         ui.allocate_exact_size(egui::vec2(width, 36.0), egui::Sense::click());
                     if resp.hovered() {
-                        ui.painter()
-                            .rect_filled(r.shrink2(egui::vec2(4.0, 2.0)), 8.0, PANEL2);
+                        ui.painter().rect_filled(
+                            r.shrink2(egui::vec2(4.0, 2.0)),
+                            8.0,
+                            egui::Color32::from_white_alpha(16),
+                        );
                     }
                     let art = egui::Rect::from_center_size(r.center(), egui::vec2(30.0, 30.0));
                     ui.painter().rect_filled(art, squircle_radius(art), PANEL2);
                     if !thumb.is_empty() {
-                        app.art(ui, art, Some(thumb.as_str()), 6);
+                        app.art(&mut ui, art, Some(thumb.as_str()), 6);
                     } else {
                         let letter = title.chars().next().unwrap_or('#').to_string();
                         ui.painter().text(
@@ -1362,12 +1399,16 @@ fn queue_drawer(app: &mut FasTubeApp, ui: &mut egui::Ui, screen_w: f32) {
         .frame(
             egui::Frame::default()
                 .fill(BG)
-                .inner_margin(egui::Margin::same(12)),
+                .inner_margin(egui::Margin::same(0))
+                .stroke(egui::Stroke::NONE),
         )
         .show(ui, |ui| {
             // same art gradient as the sidebar, 5% darker than content
             let rect = ui.max_rect();
             paint_gradient(ui.painter(), app, rect, 0.05);
+            let inner = rect.shrink2(egui::vec2(12.0, 12.0));
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+            let _ = &mut ui;
             ui.label(
                 egui::RichText::new("UP NEXT")
                     .small()
@@ -1375,7 +1416,7 @@ fn queue_drawer(app: &mut FasTubeApp, ui: &mut egui::Ui, screen_w: f32) {
                     .color(ACCENT),
             );
             ui.add_space(4.0);
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::ScrollArea::vertical().show(&mut ui, |ui| {
                 if app.queue.is_empty() {
                     ui.label(egui::RichText::new("Queue is empty").size(12.0).color(DIM));
                 }
@@ -1832,13 +1873,15 @@ fn content(app: &mut FasTubeApp, ui: &mut egui::Ui) {
         .frame(
             egui::Frame::default()
                 .fill(BG)
-                .inner_margin(egui::Margin::symmetric(22, 14)),
+                .inner_margin(egui::Margin::same(0))
+                .stroke(egui::Stroke::NONE),
         )
         .show(ui, |ui| {
-            // art-derived backdrop: the panel gradient runs top to bottom,
-            // tinted with the current track's dominant color
+            // art-derived backdrop over the WHOLE panel (no dark margin ring)
             let rect = ui.max_rect();
             paint_gradient(ui.painter(), app, rect, 0.0);
+            let inner = rect.shrink2(egui::vec2(22.0, 14.0));
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
             if !app.status.is_empty() {
                 ui.label(egui::RichText::new(&app.status).color(DIM).size(12.5));
                 ui.add_space(4.0);
@@ -1854,7 +1897,7 @@ fn content(app: &mut FasTubeApp, ui: &mut egui::Ui) {
             };
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
-                .show(ui, |ui| match page {
+                .show(&mut ui, |ui| match page {
                     Page::Home(shelves) => shelves_view(app, ui, &shelves),
                     Page::Explore(shelves) => shelves_view(app, ui, &shelves),
                     Page::Library => library_view(app, ui),
@@ -1862,6 +1905,7 @@ fn content(app: &mut FasTubeApp, ui: &mut egui::Ui) {
                     Page::Artist(a) => artist_view(app, ui, &a),
                     Page::Search(result) => search_view(app, ui, &result),
                 });
+            let _ = &mut ui;
         });
 }
 
@@ -2172,8 +2216,26 @@ fn chips_row(app: &mut FasTubeApp, ui: &mut egui::Ui, items: &[SearchCard]) {
                 }
                 ui.painter()
                     .rect_filled(r, 8.0, egui::Color32::from_rgb(0x26, 0x26, 0x2a));
+                // colored leading bar like YouTube's mood chips
+                let h = chip.title.bytes().fold(0x811cu32, |mut h, b| {
+                    h ^= b as u32;
+                    h.wrapping_mul(0x01000193)
+                });
+                let bar = egui::Color32::from_rgb(
+                    0x30 + (h & 0x7f) as u8,
+                    0x50 + ((h >> 7) & 0x6f) as u8,
+                    0x60 + ((h >> 14) & 0x6f) as u8,
+                );
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(
+                        r.left_top() + egui::vec2(2.0, 4.0),
+                        egui::vec2(3.5, r.height() - 8.0),
+                    ),
+                    2.0,
+                    bar,
+                );
                 ui.painter().text(
-                    egui::pos2(r.left() + 14.0, r.center().y),
+                    egui::pos2(r.left() + 16.0, r.center().y),
                     egui::Align2::LEFT_CENTER,
                     &chip.title,
                     egui::FontId::proportional(12.5),
@@ -2249,6 +2311,10 @@ fn library_view(app: &mut FasTubeApp, ui: &mut egui::Ui) {
     };
     let mut cells: Vec<SearchCard> = vec![liked_card];
     for (id, title, thumb) in &app.library {
+        // the Liked tile already leads the grid
+        if id == "LM" {
+            continue;
+        }
         cells.push(SearchCard {
             title: title.clone(),
             subtitle: "Playlist".into(),
@@ -2283,84 +2349,80 @@ fn library_view(app: &mut FasTubeApp, ui: &mut egui::Ui) {
 
 /// The Liked Music tile: purple-to-pink gradient with a thumbs-up.
 fn liked_tile(ui: &mut egui::Ui, w: f32) {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, w), egui::Sense::click());
-    let rad = squircle_radius(rect) as f32;
-    quad_gradient(
-        ui.painter(),
-        rect,
-        egui::Color32::from_rgb(0x9d, 0x4d, 0xf0),
-        egui::Color32::from_rgb(0xb0, 0x4a, 0xe8),
-        egui::Color32::from_rgb(0xe8, 0x4a, 0xc0),
-        egui::Color32::from_rgb(0xd8, 0x44, 0xc8),
+    let resp = ui
+        .vertical(|ui| {
+            ui.set_width(w);
+            let (rect, art) = ui.allocate_exact_size(egui::vec2(w, w), egui::Sense::hover());
+            let rad = squircle_radius(rect) as f32;
+            quad_gradient(
+                ui.painter(),
+                rect,
+                egui::Color32::from_rgb(0x9d, 0x4d, 0xf0),
+                egui::Color32::from_rgb(0xb0, 0x4a, 0xe8),
+                egui::Color32::from_rgb(0xe8, 0x4a, 0xc0),
+                egui::Color32::from_rgb(0xd8, 0x44, 0xc8),
+            );
+            if art.hovered() {
+                ui.painter().rect_stroke(
+                    rect,
+                    rad,
+                    egui::Stroke::new(1.5, FG),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            like_tile_icon(ui.painter(), rect.center(), egui::Color32::WHITE);
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new("Liked Music")
+                        .size(13.0)
+                        .strong()
+                        .color(FG),
+                )
+                .truncate(),
+            );
+            ui.add(
+                egui::Label::new(egui::RichText::new("Auto playlist").size(11.5).color(DIM))
+                    .truncate(),
+            );
+        })
+        .response;
+    let resp = ui.interact(
+        resp.rect,
+        egui::Id::unique("liked-tile"),
+        egui::Sense::click(),
     );
-    if resp.hovered() {
-        ui.painter().rect_stroke(
-            rect,
-            rad,
-            egui::Stroke::new(1.5, FG),
-            egui::StrokeKind::Inside,
-        );
-    }
-    like_tile_icon(ui.painter(), rect.center(), egui::Color32::WHITE);
-    ui.add_space(4.0);
-    ui.label(
-        egui::RichText::new("Liked Music")
-            .size(13.0)
-            .strong()
-            .color(FG),
-    );
-    ui.label(egui::RichText::new("Auto playlist").size(11.5).color(DIM));
     if resp.clicked() {
-        // handled by the caller card list? open the liked playlist
+        // TODO: open the liked songs playlist page
     }
 }
 
-/// Lucide `thumbs-up`, drawn at `center` scaled to ~55% of the tile.
+/// Filled thumbs-up drawn from two convex shapes, sized to the tile.
 fn like_tile_icon(p: &egui::Painter, center: egui::Pos2, c: egui::Color32) {
-    let side = 52.0;
-    let sq = egui::Rect::from_center_size(center, egui::vec2(side, side));
-    let stroke = egui::Stroke::new(2.0, c);
-    p.add(egui::Shape::line(
-        vec![lx(sq, 7.0, 10.0), lx(sq, 7.0, 21.0)],
-        stroke,
-    ));
-    p.add(egui::Shape::line(
-        vec![
-            lx(sq, 2.0, 10.0),
-            lx(sq, 7.0, 10.0),
-            lx(sq, 7.0, 21.0),
-            lx(sq, 2.0, 21.0),
-            lx(sq, 2.0, 10.0),
-        ],
-        stroke,
-    ));
-    p.add(egui::Shape::line(
-        vec![
-            lx(sq, 17.0, 10.0),
-            lx(sq, 18.6, 6.6),
-            lx(sq, 19.5, 6.0),
-            lx(sq, 20.8, 7.0),
-            lx(sq, 20.4, 9.4),
-            lx(sq, 17.0, 10.0),
-            lx(sq, 17.0, 21.0),
-        ],
-        stroke,
-    ));
-    p.add(egui::Shape::line(
-        vec![
-            lx(sq, 7.0, 21.0),
-            lx(sq, 15.2, 21.0),
-            lx(sq, 16.9, 20.2),
-            lx(sq, 17.4, 18.5),
-            lx(sq, 16.4, 15.0),
-            lx(sq, 19.8, 13.4),
-            lx(sq, 21.4, 11.5),
-            lx(sq, 21.0, 10.4),
-            lx(sq, 19.5, 10.0),
-            lx(sq, 17.0, 10.0),
-        ],
-        stroke,
-    ));
+    let s = 54.0f32;
+    let (x0, y0) = (center.x - s / 2.0, center.y - s / 2.0);
+    let pt = |fx: f32, fy: f32| egui::pos2(x0 + fx * s, y0 + fy * s);
+    // palm block
+    let palm = vec![
+        pt(0.12, 0.38),
+        pt(0.34, 0.38),
+        pt(0.34, 0.88),
+        pt(0.12, 0.88),
+    ];
+    p.add(egui::Shape::convex_polygon(palm, c, egui::Stroke::NONE));
+    // hand with the raised thumb
+    let hand = vec![
+        pt(0.38, 0.88),
+        pt(0.72, 0.88),
+        pt(0.82, 0.62),
+        pt(0.9, 0.5),
+        pt(0.86, 0.38),
+        pt(0.62, 0.38),
+        pt(0.62, 0.14),
+        pt(0.48, 0.1),
+        pt(0.38, 0.3),
+    ];
+    p.add(egui::Shape::convex_polygon(hand, c, egui::Stroke::NONE));
 }
 
 fn shelf_grid(app: &mut FasTubeApp, ui: &mut egui::Ui, title: &str, items: &[SearchCard]) {
@@ -3648,7 +3710,9 @@ fn hover_pill(ui: &egui::Ui, rect: egui::Rect) {
         .input(|i| i.pointer.hover_pos())
         .is_some_and(|m| rect.contains(m));
     if hovered {
-        ui.painter().rect_filled(rect, 10.0, PANEL2);
+        // lighten the surface instead of darkening it
+        ui.painter()
+            .rect_filled(rect, 10.0, egui::Color32::from_white_alpha(16));
     }
 }
 
