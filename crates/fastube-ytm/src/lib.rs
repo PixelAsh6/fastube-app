@@ -51,8 +51,8 @@ mod web;
 pub use artist::{ArtistPage, artist, parse_artist};
 pub use auth::BrowserAuth;
 pub use browse::{
-    AlbumPage, QueueItem, Shelf, ShelfKind, album, explore, history, home, next, parse_album,
-    playlist,
+    AccountInfo, AlbumPage, QueueItem, Shelf, ShelfKind, account_info, album, explore, history,
+    home, next, parse_album, playlist,
 };
 pub use client::{YTMusicClient, YTMusicClientBuilder};
 pub use error::{Error, Result};

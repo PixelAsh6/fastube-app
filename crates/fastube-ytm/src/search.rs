@@ -22,7 +22,7 @@ pub struct SearchCard {
 }
 
 /// A bare m:ss / h:mm:ss cell is a duration column, not subtitle text.
-fn duration_like(text: &str) -> Option<String> {
+pub fn duration_like(text: &str) -> Option<String> {
     let t = text.trim();
     let ok = !t.is_empty()
         && t.chars().all(|c| c.is_ascii_digit() || c == ':')

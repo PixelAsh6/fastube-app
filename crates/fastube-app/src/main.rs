@@ -119,6 +119,8 @@ struct FasTubeApp {
     /// Next track staged into the engine for gapless handover; promoted
     /// to `current` on the engine's end-of-track events.
     pending_staged: Option<(SearchCard, Duration)>,
+    /// Signed-in identity: display name + avatar url, from the account menu.
+    account: Option<(String, Option<String>)>,
     current: Option<NowPlaying>,
     playing: bool,
     volume: f32,
@@ -142,6 +144,7 @@ impl FasTubeApp {
         let worker = worker::spawn();
         let _ = worker.jobs_tx.send(Job::Home);
         let _ = worker.jobs_tx.send(Job::Library);
+        let _ = worker.jobs_tx.send(Job::Account);
         let audio = match AudioEngine::new() {
             Ok(a) => {
                 a.send(AudioCmd::Volume(volume));
@@ -199,6 +202,7 @@ impl FasTubeApp {
             art_requested: Default::default(),
             art_attempts: Default::default(),
             pending_staged: None,
+            account: None,
             current: None,
             playing: false,
             volume,
@@ -489,6 +493,9 @@ impl FasTubeApp {
                 Ok(JobResult::Library(list)) => {
                     self.library = list;
                 }
+                Ok(JobResult::Account { name, thumb }) => {
+                    self.account = Some((name, thumb));
+                }
                 Ok(JobResult::Art {
                     url,
                     width,
@@ -748,38 +755,48 @@ impl eframe::App for FasTubeApp {
             );
         }
 
-        // keyboard: Space play/pause, Q queue, F fullscreen, Esc leaves
+        // keyboard: Space play/pause, Q queue, F fullscreen, Esc leaves.
+        // The context lock is NOT reentrant: every ctx.* call happens
+        // OUTSIDE the input closure or the frame deadlocks (the crash the
+        // fullscreen key carried for weeks).
         if !ctx.egui_wants_keyboard_input() {
-            ctx.input(|i| {
-                if i.key_pressed(egui::Key::Space) {
-                    toggle_play(self);
-                }
-                if i.key_pressed(egui::Key::Q) {
-                    self.queue_open = !self.queue_open;
-                    self.lyrics_open = false;
-                }
-                if i.key_pressed(egui::Key::L) {
-                    self.lyrics_open = !self.lyrics_open;
-                    self.queue_open = false;
-                }
-                if i.key_pressed(egui::Key::F) {
-                    self.fullscreen = !self.fullscreen;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
-                }
-                // Esc unwinds the topmost layer: settings, then panels, then
-                // fullscreen
-                if i.key_pressed(egui::Key::Escape) {
-                    if self.settings_open {
-                        self.settings_open = false;
-                    } else if self.queue_open || self.lyrics_open {
-                        self.queue_open = false;
-                        self.lyrics_open = false;
-                    } else if self.fullscreen {
-                        self.fullscreen = false;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-                    }
-                }
+            let (space, q, l, f, esc) = ctx.input(|i| {
+                (
+                    i.key_pressed(egui::Key::Space),
+                    i.key_pressed(egui::Key::Q),
+                    i.key_pressed(egui::Key::L),
+                    i.key_pressed(egui::Key::F),
+                    i.key_pressed(egui::Key::Escape),
+                )
             });
+            if space {
+                toggle_play(self);
+            }
+            if q {
+                self.queue_open = !self.queue_open;
+                self.lyrics_open = false;
+            }
+            if l {
+                self.lyrics_open = !self.lyrics_open;
+                self.queue_open = false;
+            }
+            if f {
+                self.fullscreen = !self.fullscreen;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+            }
+            // Esc unwinds the topmost layer: settings, then panels, then
+            // fullscreen
+            if esc {
+                if self.settings_open {
+                    self.settings_open = false;
+                } else if self.queue_open || self.lyrics_open {
+                    self.queue_open = false;
+                    self.lyrics_open = false;
+                } else if self.fullscreen {
+                    self.fullscreen = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                }
+            }
         }
 
         // ONE window-wide art gradient behind everything: title row, sidebar
@@ -941,21 +958,18 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             } else {
                 app.expanded_width
             };
-            // left block shares the sidebar's gradient so hamburger, logo and
-            // wordmark sit on the SAME row as the title bar
-            paint_gradient(
-                ui.painter(),
-                app,
-                egui::Rect::from_min_max(
-                    row_rect.left_top(),
-                    egui::pos2(side_w, row_rect.bottom()),
-                ),
-                0.05,
+            // left block = the sidebar's exact rule (same gradient, same black
+            // wash) so no seam shows at the 44px line; hamburger, logo and
+            // wordmark sit on the SAME surface as the sidebar below
+            let left_rect = egui::Rect::from_min_max(
+                row_rect.left_top(),
+                egui::pos2(side_w, row_rect.bottom()),
             );
-            // the rest of the row follows the sidebar's gradient rule (the
-            // same slightly darker tint), so the sliding panels read as one
-            // surface with it; the window strip on the right is its own
-            // rounded-left rectangle
+            paint_gradient(ui.painter(), app, left_rect, 0.0);
+            ui.painter()
+                .rect_filled(left_rect, 0.0, egui::Color32::from_black_alpha(10));
+            // the rest of the row = the content's exact rule (plain window
+            // gradient), so it reads as the main screen's top strip
             paint_gradient(
                 ui.painter(),
                 app,
@@ -963,7 +977,7 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                     egui::pos2(side_w, row_rect.top()),
                     row_rect.right_bottom(),
                 ),
-                0.05,
+                0.0,
             );
             // title-bar backdrop: ui.interact handles events WITHOUT
             // advancing the layout cursor (an allocate here would swallow
@@ -1025,8 +1039,9 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 ui.add_space(10.0);
 
                 // search pill: whole surface clickable, borderless text field,
-                // stretching toward the window controls like aeri's
-                let search_w = (ui.available_width() - 268.0).max(220.0);
+                // stretching toward the window strip so no dead band sits
+                // between them
+                let search_w = (ui.available_width() - 184.0).max(220.0);
                 let (pill_r, pill_resp) =
                     ui.allocate_exact_size(egui::vec2(search_w, 30.0), egui::Sense::click());
                 ui.painter().rect_filled(
@@ -1077,8 +1092,9 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             });
 
             // window strip: rounded-left rectangle with the account pfp right
-            // beside the three window buttons
-            let strip_w = 186.0;
+            // beside the three window buttons; sized so nothing dead-spaces
+            // left of the pfp
+            let strip_w = 170.0;
             let strip = egui::Rect::from_min_max(
                 egui::pos2(row_rect.right() - strip_w, row_rect.top()),
                 row_rect.right_bottom(),
@@ -1094,7 +1110,8 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 PANEL,
             ));
 
-            // account button: pfp circle, opens the settings menu
+            // account button: real pfp (worker-fetched avatar) when loaded,
+            // initials circle until then; opens the settings menu
             let pfp = egui::Rect::from_center_size(
                 egui::pos2(strip.right() - 8.0 - 3.0 * 38.0 - 18.0, row_rect.center().y),
                 egui::vec2(28.0, 28.0),
@@ -1107,16 +1124,30 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             } else {
                 line()
             };
-            ui.painter().circle_filled(pfp.center(), 14.0, PANEL2);
+            // ONLY the account-menu avatar belongs here: no playlist-cover
+            // fallbacks (that painted the Liked Music thumbs-up as the pfp)
+            let pfp_thumb = app.account.as_ref().and_then(|(_, t)| t.clone());
+            if let Some(thumb) = pfp_thumb {
+                ui.painter().circle_filled(pfp.center(), 14.0, PANEL2);
+                app.art(ui, pfp, Some(&thumb), 4);
+            } else {
+                let initial = app
+                    .account
+                    .as_ref()
+                    .and_then(|(n, _)| n.chars().next())
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "P".into());
+                ui.painter().circle_filled(pfp.center(), 14.0, PANEL2);
+                ui.painter().text(
+                    pfp.center(),
+                    egui::Align2::CENTER_CENTER,
+                    initial,
+                    egui::FontId::proportional(13.0),
+                    FG,
+                );
+            }
             ui.painter()
                 .circle_stroke(pfp.center(), 14.0, egui::Stroke::new(1.2, ring));
-            ui.painter().text(
-                pfp.center(),
-                egui::Align2::CENTER_CENTER,
-                "P",
-                egui::FontId::proportional(13.0),
-                FG,
-            );
             if pfp_resp.clicked() {
                 app.settings_open = !app.settings_open;
             }
@@ -1737,19 +1768,27 @@ fn settings_dialog(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context)
             pane.add_space(14.0);
             match sel {
                 "Account" => {
+                    let acct = app
+                        .account
+                        .clone()
+                        .unwrap_or_else(|| ("PixelAsh".into(), None));
                     pane.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::hover());
                         ui.painter().circle_filled(r.center(), 22.0, PANEL2);
-                        ui.painter().text(
-                            r.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "P",
-                            egui::FontId::proportional(17.0),
-                            FG,
-                        );
+                        if let Some(thumb) = &acct.1 {
+                            app.art(ui, r, Some(thumb), 4);
+                        } else {
+                            ui.painter().text(
+                                r.center(),
+                                egui::Align2::CENTER_CENTER,
+                                acct.0.chars().next().unwrap_or('A').to_string(),
+                                egui::FontId::proportional(17.0),
+                                FG,
+                            );
+                        }
                         ui.add_space(12.0);
                         ui.vertical(|ui| {
-                            ui.label(egui::RichText::new("PixelAsh").strong().color(FG));
+                            ui.label(egui::RichText::new(&acct.0).strong().color(FG));
                             ui.label(
                                 egui::RichText::new(
                                     "Signed in with Google. Your home feed, library and likes come from this account. Saved encrypted in Windows Credential Manager.",
@@ -3103,7 +3142,7 @@ fn album_view(app: &mut FasTubeApp, ui: &mut egui::Ui, album: &AlbumPage) {
     // ---- header: art, eyebrow, big title, meta, action pills ----
     ui.horizontal(|ui| {
         let thumb = album.thumbnails.first().cloned();
-        let (art_r, _) = ui.allocate_exact_size(egui::vec2(128.0, 128.0), egui::Sense::hover());
+        let (art_r, _) = ui.allocate_exact_size(egui::vec2(144.0, 144.0), egui::Sense::hover());
         ui.painter()
             .rect_filled(art_r, squircle_radius(art_r) as f32, PANEL2);
         if let Some(u) = &thumb {
@@ -3112,14 +3151,19 @@ fn album_view(app: &mut FasTubeApp, ui: &mut egui::Ui, album: &AlbumPage) {
         ui.add_space(22.0);
         ui.vertical(|ui| {
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("PLAYLIST").size(11.5).color(DIM));
+            ui.label(
+                egui::RichText::new("PLAYLIST")
+                    .size(10.5)
+                    .strong()
+                    .color(DIM),
+            );
             ui.label(
                 egui::RichText::new(&album.title)
-                    .size(26.0)
+                    .size(34.0)
                     .strong()
                     .color(FG),
             );
-            ui.add_space(2.0);
+            ui.add_space(4.0);
             let mut meta = album.artist.clone();
             if let Some(n) = album.track_count {
                 meta.push_str(&format!(" • {n} songs"));
@@ -3128,8 +3172,9 @@ fn album_view(app: &mut FasTubeApp, ui: &mut egui::Ui, album: &AlbumPage) {
             if let Some(d) = &album.duration {
                 ui.label(egui::RichText::new(d).size(12.0).color(DIM));
             }
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
                 let pill = |ui: &mut egui::Ui, label: &str, hot: bool| -> bool {
                     ui.add(
                         egui::Button::new(
@@ -3143,9 +3188,31 @@ fn album_view(app: &mut FasTubeApp, ui: &mut egui::Ui, album: &AlbumPage) {
                     )
                     .clicked()
                 };
-                if pill(ui, "▶ Play", true)
-                    && let Some(first) = album.tracks.first()
-                {
+                // primary action: white pill with a painted play triangle (the
+                // default font has no glyph for the box-drawing triangle)
+                let play_clicked = {
+                    let (r, resp) =
+                        ui.allocate_exact_size(egui::vec2(92.0, 30.0), egui::Sense::click());
+                    ui.painter().rect_filled(r, 15.0, FG);
+                    let tri_c = egui::pos2(r.left() + 22.0, r.center().y);
+                    let a = egui::pos2(tri_c.x - 4.0, tri_c.y - 6.0);
+                    let b = egui::pos2(tri_c.x - 4.0, tri_c.y + 6.0);
+                    let c = egui::pos2(tri_c.x + 6.5, tri_c.y);
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        vec![a, b, c],
+                        BG,
+                        egui::Stroke::NONE,
+                    ));
+                    ui.painter().text(
+                        egui::pos2(r.left() + 44.0, r.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        "Play",
+                        egui::FontId::proportional(12.5),
+                        BG,
+                    );
+                    resp.clicked()
+                };
+                if play_clicked && let Some(first) = album.tracks.first() {
                     let context = album.tracks.clone();
                     app.play_card(first, context);
                 }

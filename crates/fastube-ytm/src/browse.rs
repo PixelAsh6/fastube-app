@@ -249,6 +249,70 @@ pub async fn history(client: &WebClient) -> Result<Vec<Shelf>> {
     Ok(section_shelves(&body))
 }
 
+/// The signed-in account: display name and avatar url (title bar pfp).
+#[derive(Clone, Debug, Default)]
+pub struct AccountInfo {
+    pub name: String,
+    pub thumb: Option<String>,
+}
+
+/// Read the account switcher menu for the signed-in identity. Requires
+/// cookies; without them the menu shape is absent and the name falls back.
+pub async fn account_info(client: &WebClient) -> Result<AccountInfo> {
+    // the account menu carries a "Your channel" compact link whose browseId
+    // is the user's music channel; the menu itself has no photo
+    let body = client.post("account/account_menu", json!({})).await?;
+    let mut channel_id = None;
+    let sections =
+        body["actions"][0]["openPopupAction"]["popup"]["multiPageMenuRenderer"]["sections"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+    for section in &sections {
+        for item in section["multiPageMenuSectionRenderer"]["items"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+        {
+            let link = &item["compactLinkRenderer"];
+            let page_type = link["navigationEndpoint"]["browseEndpoint"]
+                ["browseEndpointContextSupportedConfigs"]["browseEndpointContextMusicConfig"]
+                ["pageType"]
+                .as_str();
+            if page_type == Some("MUSIC_PAGE_TYPE_USER_CHANNEL") {
+                channel_id = link["navigationEndpoint"]["browseEndpoint"]["browseId"]
+                    .as_str()
+                    .map(str::to_owned);
+            }
+        }
+    }
+    let Some(browse_id) = channel_id else {
+        return Ok(AccountInfo::default());
+    };
+    // the channel page header carries the display name and the avatar;
+    // channels use musicVisualHeaderRenderer (foregroundThumbnail), plain
+    // responsive headers keep the thumbnail field
+    let ch = client
+        .post("browse", json!({ "browseId": browse_id }))
+        .await?;
+    let hr = &ch["header"]["musicResponsiveHeaderRenderer"];
+    let vh = &ch["header"]["musicVisualHeaderRenderer"];
+    let title = |h: &Value| h["title"]["runs"][0]["text"].as_str().map(str::to_owned);
+    let name = title(hr)
+        .or_else(|| title(vh))
+        .unwrap_or_else(|| "Account".into());
+    let thumb_of = |h: &Value| {
+        ["thumbnail", "foregroundThumbnail"].iter().find_map(|k| {
+            h[*k]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]
+                .as_array()
+                .and_then(|ts| ts.iter().filter_map(|t| t["url"].as_str()).next_back())
+                .map(str::to_owned)
+        })
+    };
+    let thumb = thumb_of(hr).or_else(|| thumb_of(vh));
+    Ok(AccountInfo { name, thumb })
+}
+
 /// An album page: header metadata plus the track list.
 #[derive(Clone, Debug, Default)]
 pub struct AlbumPage {
@@ -288,6 +352,22 @@ fn album_tracks(shelf: &Value) -> Vec<Card> {
                     ["playlistId"]
                     .as_str()
                     .map(str::to_owned);
+            }
+            // playlist/album rows carry the duration in a fixed column; the
+            // flex-column subtitle only holds artist and album
+            if card.duration.is_none() {
+                for col in r["fixedColumns"].as_array().cloned().unwrap_or_default() {
+                    let text = &col["musicResponsiveListItemFixedColumnRenderer"]["text"];
+                    let t = text["runs"][0]["text"]
+                        .as_str()
+                        .or_else(|| text["simpleText"].as_str());
+                    if let Some(t) = t
+                        && let Some(d) = crate::search::duration_like(t)
+                    {
+                        card.duration = Some(d);
+                        break;
+                    }
+                }
             }
             tracks.push(card);
         }

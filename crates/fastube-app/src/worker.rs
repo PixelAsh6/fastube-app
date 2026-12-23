@@ -8,8 +8,8 @@ use fastube_audio::StagedTrack;
 use fastube_audio::decode::decode_bytes;
 use fastube_ytm::Shelf;
 use fastube_ytm::{
-    AlbumPage, ArtistPage, BrowserAuth, SearchCard, SearchResult, Want, WebClient, album, artist,
-    audio_stream, explore, home, search, stream_bytes,
+    AlbumPage, ArtistPage, BrowserAuth, SearchCard, SearchResult, Want, WebClient, account_info,
+    album, artist, audio_stream, explore, home, search, stream_bytes,
 };
 
 pub enum Job {
@@ -37,6 +37,8 @@ pub enum Job {
     PreDecode(SearchCard),
     /// Account playlists for the sidebar (needs cookies).
     Library,
+    /// Signed-in account name + avatar (title bar pfp, settings pane).
+    Account,
     /// Fetch + decode one art image; errors stay silent (tiles show).
     Image(String),
     /// Save a track to the downloads folder per the current settings.
@@ -69,6 +71,11 @@ pub enum JobResult {
     },
     /// Sidebar playlists: (playlist_id, title, thumb_url), Liked songs first.
     Library(Vec<(String, String, String)>),
+    /// The signed-in account identity.
+    Account {
+        name: String,
+        thumb: Option<String>,
+    },
     /// Decoded artwork: rgba8 pixels ready for a texture.
     Art {
         url: String,
@@ -345,6 +352,13 @@ async fn load_step(
                 .unwrap_or_else(|e| JobResult::Failed(format!("library: {e}"))),
             None => JobResult::Library(Vec::new()),
         },
+        Job::Account => account_info(client)
+            .await
+            .map(|info| JobResult::Account {
+                name: info.name,
+                thumb: info.thumb,
+            })
+            .unwrap_or_else(|e| JobResult::Failed(format!("account: {e}"))),
         Job::Image(url) => {
             let bytes = match client.http().get(&url).send().await {
                 Ok(resp) => match resp.bytes().await {
