@@ -816,6 +816,14 @@ impl eframe::App for FasTubeApp {
         } else {
             (self.sidebar_anim - side_step * 150.0).max(side_target)
         };
+        // an animation mid-flight must not wait for the 250ms idle tick or
+        // the expansion plays as 2-3 jumps: keep the frame clock at ~60fps
+        // until it lands
+        let panel_moving = self.panel_anim > 0.001 && self.panel_anim < 0.999;
+        let side_moving = (side_target - self.sidebar_anim).abs() > 0.5;
+        if panel_moving || side_moving {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
 
         // overlays paint above the panels (same order, added later)
         if self.panel_anim > 0.001 {
@@ -933,8 +941,10 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 ),
                 0.05,
             );
-            // the rest of the row floats on the content gradient; the window
-            // strip on the right is its own rounded-left rectangle
+            // the rest of the row follows the sidebar's gradient rule (the
+            // same slightly darker tint), so the sliding panels read as one
+            // surface with it; the window strip on the right is its own
+            // rounded-left rectangle
             paint_gradient(
                 ui.painter(),
                 app,
@@ -942,7 +952,7 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                     egui::pos2(side_w, row_rect.top()),
                     row_rect.right_bottom(),
                 ),
-                0.0,
+                0.05,
             );
             // title-bar backdrop: ui.interact handles events WITHOUT
             // advancing the layout cursor (an allocate here would swallow
@@ -1410,8 +1420,10 @@ fn queue_overlay(
     screen: egui::Rect,
     w: f32,
 ) {
+    // starts below the title row: the title bar (min / pfp / close) sits
+    // ABOVE the panel, and its gradient continues through the panel below
     let rect = egui::Rect::from_min_max(
-        egui::pos2((screen.right() - w).max(screen.left()), screen.top()),
+        egui::pos2((screen.right() - w).max(screen.left()), screen.top() + 44.0),
         egui::pos2(screen.right(), screen.bottom() - 88.0),
     );
     egui::Area::new(egui::Id::unique("queue-overlay"))
@@ -1421,9 +1433,12 @@ fn queue_overlay(
         .show(ctx, |ui| {
             ui.set_clip_rect(rect);
             ui.set_min_size(rect.size());
-            let bg = egui::Color32::from_black_alpha(230);
-            ui.painter().rect_filled(rect, 0.0, bg);
-            let top = rect.shrink2(egui::vec2(14.0, 54.0));
+            // the sidebar's exact gradient rule: window art gradient plus a
+            // subtle black wash, never a flat opaque black
+            paint_gradient(ui.painter(), app, rect, 0.0);
+            ui.painter()
+                .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(10));
+            let top = rect.shrink2(egui::vec2(14.0, 18.0));
             let mut col = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(top)
@@ -1490,8 +1505,9 @@ fn queue_overlay(
 /// Lyrics panel: same expansion, 400px, mock synced lines until the lyrics
 /// providers land.
 fn lyrics_overlay(app: &mut FasTubeApp, ctx: &egui::Context, screen: egui::Rect, w: f32) {
+    // same title-bar clearance and sidebar gradient rule as the queue panel
     let rect = egui::Rect::from_min_max(
-        egui::pos2((screen.right() - w).max(screen.left()), screen.top()),
+        egui::pos2((screen.right() - w).max(screen.left()), screen.top() + 44.0),
         egui::pos2(screen.right(), screen.bottom() - 88.0),
     );
     egui::Area::new(egui::Id::unique("lyrics-overlay"))
@@ -1500,9 +1516,10 @@ fn lyrics_overlay(app: &mut FasTubeApp, ctx: &egui::Context, screen: egui::Rect,
         .show(ctx, |ui| {
             ui.set_clip_rect(rect);
             ui.set_min_size(rect.size());
+            paint_gradient(ui.painter(), app, rect, 0.0);
             ui.painter()
-                .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(230));
-            let top = rect.shrink2(egui::vec2(24.0, 54.0));
+                .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(10));
+            let top = rect.shrink2(egui::vec2(24.0, 18.0));
             let mut col = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(top)
@@ -1876,9 +1893,10 @@ fn fullscreen_view(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context)
                 rx -= 38.0;
             }
 
-            // columns: art zone on the left of the lyrics area, queue at 15%
+            // columns: art zone on the left of the lyrics area, the same
+            // shared queue panel (same width) slides over the right edge
             let queue_w = if app.queue_open {
-                (screen.width() * 0.15).max(160.0)
+                app.queue_drag_width.max(240.0)
             } else {
                 0.0
             };
