@@ -47,6 +47,8 @@ pub struct Settings {
     /// Keep the player bar visible while nothing plays. Off = the bar only
     /// appears once a song starts.
     pub show_idle_player_bar: bool,
+    /// Remembered expanded sidebar width; None = the 210 default.
+    pub sidebar_width: Option<f32>,
 }
 
 impl Default for Settings {
@@ -61,6 +63,7 @@ impl Default for Settings {
             volume: 0.62,
             radio_autoplay: true,
             show_idle_player_bar: false,
+            sidebar_width: None,
         }
     }
 }

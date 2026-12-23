@@ -9,11 +9,12 @@ use fastube_audio::decode::decode_bytes;
 use fastube_ytm::Shelf;
 use fastube_ytm::{
     AlbumPage, ArtistPage, BrowserAuth, SearchCard, SearchResult, Want, WebClient, album, artist,
-    audio_stream, home, search, stream_bytes,
+    audio_stream, explore, home, search, stream_bytes,
 };
 
 pub enum Job {
     Home,
+    Explore,
     Album(String, String),
     Artist(String),
     Search(String),
@@ -44,6 +45,7 @@ pub enum Job {
 
 pub enum JobResult {
     Home(Vec<Shelf>),
+    Explore(Vec<Shelf>),
     Album(AlbumPage),
     Artist(ArtistPage),
     Search(SearchResult),
@@ -215,6 +217,10 @@ async fn load_step(
                 JobResult::Home(shelves)
             })
             .unwrap_or_else(|e| JobResult::Failed(format!("home: {e}"))),
+        Job::Explore => explore(client)
+            .await
+            .map(|shelves: Vec<Shelf>| JobResult::Explore(shelves))
+            .unwrap_or_else(|e| JobResult::Failed(format!("explore: {e}"))),
         Job::Artist(browse_id) => artist(client, &browse_id)
             .await
             .map(JobResult::Artist)
@@ -263,6 +269,7 @@ async fn load_step(
                                 playlist_id: i.playlist_id,
                                 browse_id: None,
                                 thumbnail: i.thumbnail,
+                                aspect: None,
                             })
                             .filter(|c| c.video_id.is_some())
                             .collect(),

@@ -14,10 +14,30 @@ pub type Card = SearchCard;
 #[derive(Clone, Debug, Default)]
 pub struct Shelf {
     pub title: String,
+    /// small caps line above the title (owner name, STATION, era labels)
+    pub eyebrow: String,
+    /// which visual pattern YouTube renders this shelf with
+    pub kind: ShelfKind,
     pub items: Vec<Card>,
     /// navigation id for "more from this shelf" when present
     pub browse_id: Option<String>,
     pub playlist_id: Option<String>,
+}
+
+/// How a shelf renders, decided from the item renderers and thumbnail
+/// aspect YouTube sent. Kept data-driven so home/explore/history follow
+/// whatever layout YouTube serves without app-side reordering.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShelfKind {
+    /// square two-row cards (albums, playlists, mixes)
+    #[default]
+    Grid,
+    /// responsive list rows (songs, trending)
+    SongList,
+    /// 16:9 two-row cards (music videos, stations)
+    VideoCards,
+    /// mood / navigation buttons
+    Chips,
 }
 
 fn shelf_from_carousel(section: &Value) -> Option<Shelf> {
@@ -35,14 +55,28 @@ fn shelf_from_carousel(section: &Value) -> Option<Shelf> {
         .as_str()
         .unwrap_or_default()
         .to_owned();
+    let eyebrow = hr["subtitle"]["runs"]
+        .as_array()
+        .map(|runs| {
+            runs.iter()
+                .filter_map(|r| r["text"].as_str())
+                .collect::<String>()
+        })
+        .unwrap_or_default();
     let mut items = Vec::new();
+    let mut saw_two_row = false;
+    let mut saw_list_item = false;
+    let mut saw_chip = false;
     for content in c["contents"].as_array().cloned().unwrap_or_default() {
         if let Some(card) = card_from_any(&content["musicTwoRowItemRenderer"]) {
+            saw_two_row = true;
             items.push(card);
         } else if let Some(card) = card_from_any(&content["musicResponsiveListItemRenderer"]) {
+            saw_list_item = true;
             items.push(card);
         } else if let Some(btn) = content.get("musicNavigationButtonRenderer") {
             // radio / mood chips: a button into a playlist or a browse page
+            saw_chip = true;
             let text = btn["buttonText"]["runs"][0]["text"]
                 .as_str()
                 .unwrap_or_default()
@@ -62,12 +96,26 @@ fn shelf_from_carousel(section: &Value) -> Option<Shelf> {
                     .as_str()
                     .map(str::to_owned),
                 thumbnail: None,
+                aspect: None,
             });
         }
     }
+    // YouTube decides the shape by item type and thumbnail aspect; mirror it
+    let kind = if saw_chip && !saw_two_row && !saw_list_item {
+        ShelfKind::Chips
+    } else if saw_list_item {
+        ShelfKind::SongList
+    } else {
+        match items.first().and_then(|c| c.aspect) {
+            Some(a) if a > 1.5 => ShelfKind::VideoCards,
+            _ => ShelfKind::Grid,
+        }
+    };
     let endpoint = &hr["title"]["runs"][0]["navigationEndpoint"];
     Some(Shelf {
         title,
+        eyebrow,
+        kind,
         items,
         browse_id: endpoint["browseEndpoint"]["browseId"]
             .as_str()
@@ -92,6 +140,8 @@ fn shelf_from_list(section: &Value) -> Option<Shelf> {
     }
     Some(Shelf {
         title,
+        eyebrow: String::new(),
+        kind: ShelfKind::SongList,
         items,
         browse_id: s["title"]["runs"][0]["navigationEndpoint"]["browseEndpoint"]["browseId"]
             .as_str()
@@ -127,6 +177,15 @@ fn section_shelves(body: &Value) -> Vec<Shelf> {
 pub async fn home(client: &WebClient) -> Result<Vec<Shelf>> {
     let body = client
         .post("browse", json!({ "browseId": "FEmusic_home" }))
+        .await?;
+    Ok(section_shelves(&body))
+}
+
+/// The explore tab: new releases, moods, charts, trending. Same shelf
+/// shapes as home, so the same renderer set covers it.
+pub async fn explore(client: &WebClient) -> Result<Vec<Shelf>> {
+    let body = client
+        .post("browse", json!({ "browseId": "FEmusic_explore" }))
         .await?;
     Ok(section_shelves(&body))
 }

@@ -15,6 +15,8 @@ pub struct SearchCard {
     pub browse_id: Option<String>,
     pub playlist_id: Option<String>,
     pub thumbnail: Option<String>,
+    /// width/height of the best thumbnail; 16:9 marks video-style cards
+    pub aspect: Option<f32>,
 }
 
 /// Everything a plain search returned, grouped by the shelf titles YouTube
@@ -59,12 +61,19 @@ fn card_id(item: &Value) -> (Option<String>, Option<String>, Option<String>) {
     (video_id, browse_id, playlist_id)
 }
 
-fn card_thumbnail(item: &Value) -> Option<String> {
-    // shared parser covers thumbnail.musicThumbnailRenderer, direct
-    // thumbnail.thumbnails and the library-grid thumbnailRenderer shape
+/// Best (largest) thumbnail url plus its aspect ratio, from every known
+/// thumbnail nesting shape.
+fn best_thumbnail(item: &Value) -> (Option<String>, Option<f32>) {
     crate::parsers::parse_thumbnails(item)
         .last()
-        .map(|t| t.url.clone())
+        .map(|t| {
+            let aspect = match (t.width, t.height) {
+                (Some(w), Some(h)) if h > 0 => Some(w as f32 / h as f32),
+                _ => None,
+            };
+            (Some(t.url.clone()), aspect)
+        })
+        .unwrap_or((None, None))
 }
 
 /// Build a card from whichever renderer shape is present: a responsive list
@@ -110,12 +119,7 @@ pub fn card_from_any(renderer: &Value) -> Option<SearchCard> {
         let video_id = endpoint["watchEndpoint"]["videoId"]
             .as_str()
             .map(str::to_owned);
-        let thumbnail =
-            renderer["thumbnailRenderer"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]
-                .as_array()
-                .and_then(|t| t.last())
-                .and_then(|t| t["url"].as_str())
-                .map(str::to_owned);
+        let (thumbnail, aspect) = best_thumbnail(renderer);
         return Some(SearchCard {
             title,
             subtitle,
@@ -123,6 +127,7 @@ pub fn card_from_any(renderer: &Value) -> Option<SearchCard> {
             browse_id,
             playlist_id,
             thumbnail,
+            aspect,
         });
     }
     None
@@ -145,13 +150,15 @@ fn card_from_item(item: &Value) -> Option<SearchCard> {
         .collect::<Vec<_>>()
         .join(" · ");
     let (video_id, browse_id, playlist_id) = card_id(item);
+    let (thumbnail, aspect) = best_thumbnail(item);
     Some(SearchCard {
         title,
         subtitle,
         video_id,
         browse_id,
         playlist_id,
-        thumbnail: card_thumbnail(item),
+        thumbnail,
+        aspect,
     })
 }
 
@@ -182,11 +189,7 @@ fn card_from_top(item: &Value) -> Option<SearchCard> {
     let playlist_id = endpoint["watchPlaylistEndpoint"]["playlistId"]
         .as_str()
         .map(str::to_owned);
-    let thumbnail = item["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]
-        .as_array()
-        .and_then(|t| t.last())
-        .and_then(|t| t["url"].as_str())
-        .map(str::to_owned);
+    let (thumbnail, aspect) = best_thumbnail(item);
     Some(SearchCard {
         title,
         subtitle,
@@ -194,6 +197,7 @@ fn card_from_top(item: &Value) -> Option<SearchCard> {
         browse_id,
         playlist_id,
         thumbnail,
+        aspect,
     })
 }
 
