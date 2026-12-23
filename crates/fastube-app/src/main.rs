@@ -3372,7 +3372,9 @@ fn album_view(app: &mut FasTubeApp, ui: &mut egui::Ui, album: &AlbumPage) {
                         FG,
                     );
                 }
-                // find + sort ride the same row, right-aligned
+                // find + sort ride the same row, right-aligned; the find box
+                // shrinks with the row so it never overlaps the pills when a
+                // panel reflows the content narrower
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let labels = ["Sort", "Title", "Duration"];
                     egui::ComboBox::from_id_salt("album-sort")
@@ -3383,8 +3385,9 @@ fn album_view(app: &mut FasTubeApp, ui: &mut egui::Ui, album: &AlbumPage) {
                                 ui.selectable_value(&mut app.sort_mode, i as u8, *l);
                             }
                         });
+                    let find_w = (ui.available_width() - 200.0).clamp(140.0, 240.0);
                     let (box_r, _) =
-                        ui.allocate_exact_size(egui::vec2(240.0, 34.0), egui::Sense::hover());
+                        ui.allocate_exact_size(egui::vec2(find_w, 34.0), egui::Sense::hover());
                     ui.painter()
                         .rect_filled(box_r, 17.0, egui::Color32::from_white_alpha(10));
                     magnifier_icon(
@@ -3397,7 +3400,7 @@ fn album_view(app: &mut FasTubeApp, ui: &mut egui::Ui, album: &AlbumPage) {
                     );
                     let field_r = egui::Rect::from_min_size(
                         egui::pos2(box_r.left() + 34.0, box_r.top() + 5.0),
-                        egui::vec2(200.0, 24.0),
+                        egui::vec2(find_w - 44.0, 24.0),
                     );
                     let mut field = ui.new_child(egui::UiBuilder::new().max_rect(field_r));
                     field.style_mut().spacing.item_spacing = egui::vec2(0.0, 0.0);
