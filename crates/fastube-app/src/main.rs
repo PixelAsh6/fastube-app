@@ -60,6 +60,12 @@ struct FasTubeApp {
     failed_streak: u32,
     /// Radio chains in when the queue runs dry (settings.radio_autoplay).
     radio_autoplay: bool,
+    /// Settings toggle: keep the player bar while nothing plays.
+    show_idle_player_bar: bool,
+    /// Shuffle the remaining queue (scrambled once on enable).
+    shuffle: bool,
+    /// Repeat mode: off, whole queue, or the current track.
+    repeat: fastube_core::queue::Repeat,
     /// Video ids the radio added; the queue drawer marks them so the user
     /// sees which entries were not picked by hand.
     radio_ids: std::collections::HashSet<String>,
@@ -135,6 +141,9 @@ impl FasTubeApp {
             auto_advance: false,
             failed_streak: 0,
             radio_autoplay: settings.radio_autoplay,
+            show_idle_player_bar: settings.show_idle_player_bar,
+            shuffle: false,
+            repeat: fastube_core::queue::Repeat::Off,
             radio_ids: Default::default(),
             seek_target: None,
             library: Vec::new(),
@@ -269,8 +278,27 @@ impl FasTubeApp {
                 self.auto_advance = true;
             }
             None => {
-                let Some(video_id) = self.current.as_ref().and_then(|n| n.card.video_id.clone())
-                else {
+                let current_id = self.current.as_ref().and_then(|n| n.card.video_id.clone());
+                // repeat-all rebuilds the queue from the original context
+                // before falling back to the radio
+                if self.repeat == fastube_core::queue::Repeat::All && !self.context.is_empty() {
+                    let ctx = self.context.clone();
+                    self.queue = ctx
+                        .into_iter()
+                        .filter(|c| {
+                            c.video_id.is_some()
+                                && c.video_id != current_id
+                                && !worker::is_station_title(&c.title)
+                        })
+                        .collect();
+                    if !self.queue.is_empty() {
+                        let card = self.queue.remove(0);
+                        self.play_card(&card, Vec::new());
+                        self.auto_advance = true;
+                        return;
+                    }
+                }
+                let Some(video_id) = current_id else {
                     self.playing = false;
                     return;
                 };
@@ -281,7 +309,10 @@ impl FasTubeApp {
                 if !self.radio_pending {
                     self.radio_pending = true;
                     self.status = "fetching radio...".into();
-                    let _ = self.worker.jobs_tx.send(Job::Radio(video_id));
+                    let _ = self.worker.jobs_tx.send(Job::Radio {
+                        seed: Some(video_id),
+                        playlist: None,
+                    });
                 }
             }
         }
@@ -298,6 +329,48 @@ impl FasTubeApp {
         } else if let Some(prev) = self.history.pop() {
             self.play_card(&prev, Vec::new());
         }
+    }
+
+    /// Skip to a queued entry: it becomes the current song, everything
+    /// after it stays queued, everything before it is dropped.
+    fn jump_to(&mut self, idx: usize) {
+        let Some(card) = self.queue.get(idx).cloned() else {
+            return;
+        };
+        self.queue.drain(0..=idx);
+        self.radio_pending = false;
+        self.play_card(&card, Vec::new());
+        self.auto_advance = true;
+    }
+
+    /// Toggle shuffle; enabling scrambles the remaining queue once.
+    fn toggle_shuffle(&mut self) {
+        self.shuffle = !self.shuffle;
+        if self.shuffle {
+            // xorshift64* seeded from the clock; a full crate for a queue
+            // shuffle is overkill
+            let mut state = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos() as u64 ^ (d.as_secs() << 20))
+                .unwrap_or(0x9E3779B97F4A7C15)
+                | 1;
+            for i in (1..self.queue.len()).rev() {
+                state ^= state >> 12;
+                state ^= state << 25;
+                state ^= state >> 27;
+                let j = ((state.wrapping_mul(0x2545F4914F6CDD1D)) >> 33) as usize % (i + 1);
+                self.queue.swap(i, j);
+            }
+        }
+    }
+
+    /// Cycle repeat Off -> All -> One -> Off.
+    fn cycle_repeat(&mut self) {
+        self.repeat = match self.repeat {
+            fastube_core::queue::Repeat::Off => fastube_core::queue::Repeat::All,
+            fastube_core::queue::Repeat::All => fastube_core::queue::Repeat::One,
+            fastube_core::queue::Repeat::One => fastube_core::queue::Repeat::Off,
+        };
     }
 
     fn drain_worker(&mut self, ctx: &egui::Context) {
@@ -472,6 +545,14 @@ impl FasTubeApp {
         if self.promote_staged() {
             return;
         }
+        // repeat-one replays the current track without touching the queue
+        if self.repeat == fastube_core::queue::Repeat::One
+            && let Some(card) = self.current.as_ref().map(|n| n.card.clone())
+        {
+            self.play_card(&card, Vec::new());
+            self.auto_advance = true;
+            return;
+        }
         if self.queue.is_empty() && !self.radio_autoplay {
             self.playing = false;
             return;
@@ -491,6 +572,10 @@ impl FasTubeApp {
     /// on demand (the tinted tile below stays visible while fetching).
     /// UVs are normalized 0..1 with a center crop so any source aspect
     /// fills the rect without distortion.
+    /// Paint album art for `url` inside `rect`; uploads and caches textures
+    /// on demand (the tinted tile below stays visible while fetching).
+    /// UVs are normalized 0..1 with a center crop so any source aspect
+    /// fills the rect, corners are iOS-style squircles.
     fn art(&mut self, ui: &mut egui::Ui, rect: egui::Rect, url: Option<&str>, _radius: u8) {
         let Some(url) = url else {
             return;
@@ -506,8 +591,15 @@ impl FasTubeApp {
                 let v = tex_aspect / rect_aspect;
                 egui::Rect::from_min_size(egui::pos2(0.0, (1.0 - v) * 0.5), egui::vec2(1.0, v))
             };
-            ui.painter()
-                .image(handle.id(), rect, uv, egui::Color32::WHITE);
+            let img = egui::Image::new(egui::ImageSource::Texture((handle.id(), tsz).into()))
+                .uv(uv)
+                // stretch the uv crop to the exact rect; the crop above
+                // already preserves the source aspect, egui's own aspect
+                // fitting would letterbox the tile
+                .maintain_aspect_ratio(false)
+                .fit_to_exact_size(rect.size())
+                .corner_radius(squircle_radius(rect));
+            ui.put(rect, img);
         } else if self.art_requested.insert(url.to_owned()) {
             let _ = self.worker.jobs_tx.send(Job::Image(url.to_owned()));
         }
@@ -605,8 +697,11 @@ impl eframe::App for FasTubeApp {
         } else {
             top_row(self, ui, &ctx);
             // player bar spans the full window width, so it is added before the
-            // sidebars; everything else sits above it (queue drawer included)
-            player_bar(self, ui, &ctx);
+            // sidebars; everything else sits above it (queue drawer included).
+            // Hidden while idle unless the settings toggle keeps it.
+            if self.current.is_some() || self.show_idle_player_bar {
+                player_bar(self, ui, &ctx);
+            }
             sidebar(self, ui);
             // the queue drawer sits above the player bar: a right panel added
             // after the bottom panel occupies the space between them
@@ -986,7 +1081,7 @@ fn sidebar(app: &mut FasTubeApp, ui: &mut egui::Ui) {
                         egui::pos2(r.left() + 26.0, r.center().y),
                         egui::vec2(32.0, 32.0),
                     );
-                    ui.painter().rect_filled(art, 6.0, PANEL2);
+                    ui.painter().rect_filled(art, squircle_radius(art), PANEL2);
                     if !thumb.is_empty() {
                         app.art(ui, art, Some(thumb.as_str()), 6);
                     } else {
@@ -1026,7 +1121,7 @@ fn sidebar(app: &mut FasTubeApp, ui: &mut egui::Ui) {
                             .rect_filled(r.shrink2(egui::vec2(4.0, 2.0)), 8.0, PANEL2);
                     }
                     let art = egui::Rect::from_center_size(r.center(), egui::vec2(30.0, 30.0));
-                    ui.painter().rect_filled(art, 6.0, PANEL2);
+                    ui.painter().rect_filled(art, squircle_radius(art), PANEL2);
                     if !thumb.is_empty() {
                         app.art(ui, art, Some(thumb.as_str()), 6);
                     } else {
@@ -1088,13 +1183,20 @@ fn queue_drawer(app: &mut FasTubeApp, ui: &mut egui::Ui, screen_w: f32) {
                         .video_id
                         .as_ref()
                         .is_some_and(|id| app.radio_ids.contains(id));
+                    // hover pill behind the row (height known: fixed rows)
+                    let row_h = if auto { 62.0 } else { 46.0 };
+                    let row_rect = egui::Rect::from_min_size(
+                        ui.cursor().left_top(),
+                        egui::vec2(ui.available_width(), row_h),
+                    );
+                    hover_pill(ui, row_rect);
                     let resp = ui
                         .horizontal(|ui| {
                             ui.set_min_width(ui.available_width());
                             let (r, _) = ui
                                 .allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
                             if let Some(url) = &card.thumbnail {
-                                ui.painter().rect_filled(r, 4.0, PANEL2);
+                                ui.painter().rect_filled(r, squircle_radius(r), PANEL2);
                                 app.art(ui, r, Some(url), 4);
                             } else {
                                 note_icon(ui.painter(), r, if playable { DIM } else { line() });
@@ -1125,11 +1227,9 @@ fn queue_drawer(app: &mut FasTubeApp, ui: &mut egui::Ui, screen_w: f32) {
                         })
                         .response;
                     if resp.clicked() && playable {
-                        app.queue.remove(idx);
-                        if let Some(id) = &card.video_id {
-                            app.radio_ids.remove(id);
-                        }
-                        app.play_card(&card, Vec::new());
+                        // jump to the song: it plays now, the rest of the
+                        // queue stays in order behind it
+                        app.jump_to(idx);
                     }
                     ui.separator();
                 }
@@ -1232,7 +1332,7 @@ fn fullscreen_view(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context)
                 egui::pos2(art_cx - art_side / 2.0, art_top),
                 egui::vec2(art_side, art_side),
             );
-            p.rect_filled(art, 12.0, PANEL2);
+            p.rect_filled(art, squircle_radius(art) as f32, PANEL2);
             if let Some((card, _)) = &np {
                 p.text(
                     art.center(),
@@ -1397,7 +1497,9 @@ fn fullscreen_view(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context)
                 let center = egui::pos2(art_cx + slot, t_y);
                 match label {
                     "shuffle" => {
-                        bar_icon(ui, center, shuffle_icon);
+                        if bar_icon_state(ui, center, shuffle_icon, app.shuffle) {
+                            app.toggle_shuffle();
+                        }
                     }
                     "prev" => {
                         if bar_icon(ui, center, prev_icon) {
@@ -1415,7 +1517,12 @@ fn fullscreen_view(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context)
                         }
                     }
                     "repeat" => {
-                        bar_icon(ui, center, repeat_icon);
+                        let one = app.repeat == fastube_core::queue::Repeat::One;
+                        let draw: DrawFn = if one { repeat_one_icon } else { repeat_icon };
+                        let active = app.repeat != fastube_core::queue::Repeat::Off;
+                        if bar_icon_state(ui, center, draw, active) {
+                            app.cycle_repeat();
+                        }
                     }
                     _ => {}
                 }
@@ -1475,11 +1582,7 @@ fn fullscreen_view(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context)
                         for (idx, card) in rows.iter().enumerate() {
                             let play = fs_queue_row(app, ui, card, false);
                             if play {
-                                app.queue.remove(idx);
-                                if let Some(id) = &card.video_id {
-                                    app.radio_ids.remove(id);
-                                }
-                                app.play_card(card, Vec::new());
+                                app.jump_to(idx);
                             }
                         }
                     });
@@ -1496,10 +1599,15 @@ enum WBtn {
 
 /// One queue row in the fullscreen queue column; returns true when clicked.
 fn fs_queue_row(app: &mut FasTubeApp, ui: &mut egui::Ui, card: &SearchCard, now: bool) -> bool {
+    let row_rect = egui::Rect::from_min_size(
+        ui.cursor().left_top(),
+        egui::vec2(ui.available_width(), 38.0),
+    );
+    hover_pill(ui, row_rect);
     let resp = ui
         .horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
-            ui.painter().rect_filled(r, 4.0, PANEL2);
+            ui.painter().rect_filled(r, squircle_radius(r), PANEL2);
             if let Some(url) = &card.thumbnail {
                 app.art(ui, r, Some(url), 4);
             } else {
@@ -1563,13 +1671,20 @@ fn shelf_grid(app: &mut FasTubeApp, ui: &mut egui::Ui, title: &str, items: &[Sea
     let card_w = 150.0;
     let avail = ui.available_width();
     let per_row = ((avail / (card_w + 14.0)) as usize).max(1);
+    // "Listen again" stretches to dozens of entries; two rows keeps the
+    // shelf a glance instead of a wall
+    let max_rows = if title == "Listen again" {
+        2
+    } else {
+        usize::MAX
+    };
     let tints = [
         egui::Color32::from_rgb(0x3a, 0x2b, 0x3f),
         egui::Color32::from_rgb(0x2b, 0x36, 0x3f),
         egui::Color32::from_rgb(0x40, 0x2e, 0x2b),
         egui::Color32::from_rgb(0x2e, 0x3f, 0x2f),
     ];
-    for row in items.chunks(per_row) {
+    for row in items.chunks(per_row).take(max_rows) {
         ui.horizontal(|ui| {
             for (ix, card) in row.iter().enumerate() {
                 let tint = tints[(ix + title.len()) % tints.len()];
@@ -1589,19 +1704,31 @@ fn card_widget(
     w: f32,
 ) {
     let mut clicked = false;
+    // pill behind the whole card (art + title + subtitle) on hover
+    let col_rect = egui::Rect::from_min_size(ui.cursor().left_top(), egui::vec2(w, w + 58.0));
+    hover_pill(ui, col_rect);
     let resp = ui
         .vertical(|ui| {
-            ui.set_min_width(w);
+            ui.set_width(w);
             let (rect, art) = ui.allocate_exact_size(egui::vec2(w, w), egui::Sense::click());
-            ui.painter().rect_filled(rect, 10.0, tint);
+            ui.painter()
+                .rect_filled(rect, squircle_radius(rect) as f32, tint);
             if art.clicked() {
                 clicked = true;
             }
             if art.hovered() {
+                // glow: soft outer ring + bright inner ring over the squircle
+                let rad = squircle_radius(rect) as f32;
+                ui.painter().rect_stroke(
+                    rect.shrink(2.0),
+                    rad + 2.0,
+                    egui::Stroke::new(3.0, ACCENT.gamma_multiply(0.35)),
+                    egui::StrokeKind::Outside,
+                );
                 ui.painter().rect_stroke(
                     rect,
-                    10.0,
-                    egui::Stroke::new(1.0, ACCENT),
+                    rad,
+                    egui::Stroke::new(1.5, ACCENT),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -1617,13 +1744,21 @@ fn card_widget(
                 app.art(ui, rect, Some(url), 10);
             }
             ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new(&card.title)
-                    .size(13.0)
-                    .strong()
-                    .color(FG),
+            // fixed column width keeps the grid gap even no matter how long
+            // a title runs; text clips instead of stretching the cell
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(&card.title)
+                        .size(13.0)
+                        .strong()
+                        .color(FG),
+                )
+                .truncate(),
             );
-            ui.label(egui::RichText::new(&card.subtitle).size(11.5).color(DIM));
+            ui.add(
+                egui::Label::new(egui::RichText::new(&card.subtitle).size(11.5).color(DIM))
+                    .truncate(),
+            );
         })
         .response;
     if resp.clicked() || clicked {
@@ -1645,7 +1780,41 @@ fn open_card(app: &mut FasTubeApp, card: &SearchCard) {
             Job::Album(bid.clone(), card.subtitle.clone())
         };
         let _ = app.worker.jobs_tx.send(job);
+    } else if card.playlist_id.is_some() {
+        start_mix_radio(app, card);
     }
+}
+
+/// Clicking a mix (no video id, radio playlist id): clear the queue and
+/// fetch the mix so its first track starts at the front.
+fn start_mix_radio(app: &mut FasTubeApp, card: &SearchCard) {
+    let (seed, playlist) = radio_source(card);
+    if seed.is_none() && playlist.is_none() {
+        return;
+    }
+    app.queue.clear();
+    app.radio_ids.clear();
+    app.radio_pending = true;
+    app.status = format!("loading mix \"{}\"...", card.title);
+    let _ = app.worker.jobs_tx.send(Job::Radio { seed, playlist });
+}
+
+/// Seed video + playlist id for a radio fetch; mix ids embed their seed
+/// video (RDAMVM<Rid>, RDMM<Rid> or RD<Rid>).
+fn radio_source(card: &SearchCard) -> (Option<String>, Option<String>) {
+    let playlist = card.playlist_id.clone();
+    let seed = card.video_id.clone().or_else(|| {
+        let p = playlist.as_deref()?;
+        ["RDAMVM", "RDMM"]
+            .iter()
+            .find_map(|pre| p.strip_prefix(pre).map(str::to_owned))
+            .or_else(|| {
+                p.strip_prefix("RD")
+                    .filter(|s| s.len() == 11)
+                    .map(str::to_owned)
+            })
+    });
+    (seed, playlist)
 }
 
 fn context_of(app: &FasTubeApp, card: &SearchCard) -> Vec<SearchCard> {
@@ -1691,16 +1860,16 @@ fn home_view(app: &mut FasTubeApp, ui: &mut egui::Ui, shelves: &[Shelf]) {
     }
 }
 
-/// Compact song rows in three columns, equal spacing, small art tiles.
+/// Compact song rows in four columns, tight equal spacing, small art tiles.
 fn song_rows(app: &mut FasTubeApp, ui: &mut egui::Ui, title: &str, items: &[SearchCard]) {
     if items.is_empty() {
         return;
     }
     ui.label(egui::RichText::new(title).heading().strong().color(FG));
     ui.add_space(6.0);
-    let columns = 3;
+    let columns = 4;
     let avail = ui.available_width();
-    let cell = ((avail - 24.0 * (columns as f32 - 1.0)) / columns as f32).max(200.0);
+    let cell = ((avail - 16.0 * (columns as f32 - 1.0)) / columns as f32).max(180.0);
     let tints = [
         egui::Color32::from_rgb(0x3a, 0x2b, 0x3f),
         egui::Color32::from_rgb(0x2b, 0x36, 0x3f),
@@ -1708,16 +1877,18 @@ fn song_rows(app: &mut FasTubeApp, ui: &mut egui::Ui, title: &str, items: &[Sear
         egui::Color32::from_rgb(0x2e, 0x3f, 0x2f),
     ];
     for group in items.chunks(columns) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 24.0;
+        // explicit top alignment: egui's default vertical centering shifts
+        // cells whose text runs a line taller, staggering the columns
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
             for (ix, card) in group.iter().enumerate() {
                 let tint = tints[(ix + title.len()) % tints.len()];
-                song_row(app, ui, card, tint, cell - 16.0);
+                song_row(app, ui, card, tint, cell);
             }
         });
-        ui.add_space(12.0);
+        ui.add_space(8.0);
     }
-    ui.add_space(14.0);
+    ui.add_space(12.0);
 }
 
 fn song_row(
@@ -1727,16 +1898,32 @@ fn song_row(
     tint: egui::Color32,
     w: f32,
 ) {
+    // the row rect is known before layout (fixed 56px height, cell width),
+    // so the hover pill can be painted behind the content
+    let row_rect = egui::Rect::from_min_size(ui.cursor().left_top(), egui::vec2(w, 56.0));
+    hover_pill(ui, row_rect);
+    let row_hover = ui
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|m| row_rect.contains(m));
     let resp = ui
         .horizontal(|ui| {
-            ui.set_min_width(w);
+            ui.set_width(w);
             let (rect, art) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::click());
-            ui.painter().rect_filled(rect, 8.0, tint);
-            if art.hovered() {
+            ui.painter()
+                .rect_filled(rect, squircle_radius(rect) as f32, tint);
+            if art.hovered() || row_hover {
+                // glow over the art squircle
+                let rad = squircle_radius(rect) as f32;
+                ui.painter().rect_stroke(
+                    rect.shrink(2.0),
+                    rad + 2.0,
+                    egui::Stroke::new(3.0, ACCENT.gamma_multiply(0.35)),
+                    egui::StrokeKind::Outside,
+                );
                 ui.painter().rect_stroke(
                     rect,
-                    8.0,
-                    egui::Stroke::new(1.0, ACCENT),
+                    rad,
+                    egui::Stroke::new(1.5, ACCENT),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -1753,20 +1940,30 @@ fn song_row(
             }
             ui.add_space(10.0);
             ui.vertical(|ui| {
-                ui.set_min_width(w - 76.0);
-                ui.label(
-                    egui::RichText::new(&card.title)
-                        .size(13.0)
-                        .strong()
-                        .color(FG),
+                ui.set_width(w - 66.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&card.title)
+                            .size(13.0)
+                            .strong()
+                            .color(FG),
+                    )
+                    .truncate(),
                 );
-                ui.label(egui::RichText::new(&card.subtitle).size(11.5).color(DIM));
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&card.subtitle).size(11.5).color(DIM))
+                        .truncate(),
+                );
             });
         })
         .response;
     if resp.clicked() {
-        let context = context_of(app, card);
-        app.play_card(card, context);
+        if card.video_id.is_some() {
+            let context = context_of(app, card);
+            app.play_card(card, context);
+        } else if card.playlist_id.is_some() {
+            start_mix_radio(app, card);
+        }
     }
 }
 
@@ -2025,23 +2222,25 @@ fn player_bar(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 ACCENT,
             );
 
-            // time labels under the progress line edges
+            // times flank the transport row: elapsed left of shuffle, total
+            // right of repeat
             let pos = app
                 .audio
                 .as_ref()
                 .map(|a| a.position())
                 .unwrap_or(Duration::ZERO);
+            let cx = bar_rect.center().x;
             ui.painter().text(
-                egui::pos2(bar_rect.left() + 8.0, bar_rect.top() + 17.0),
-                egui::Align2::LEFT_CENTER,
+                egui::pos2(cx - 108.0, y_mid),
+                egui::Align2::RIGHT_CENTER,
                 fmt_time(pos),
                 egui::FontId::proportional(10.5),
                 DIM,
             );
             if let Some(n) = &app.current {
                 ui.painter().text(
-                    egui::pos2(bar_rect.right() - 8.0, bar_rect.top() + 17.0),
-                    egui::Align2::RIGHT_CENTER,
+                    egui::pos2(cx + 108.0, y_mid),
+                    egui::Align2::LEFT_CENTER,
                     fmt_time(n.duration),
                     egui::FontId::proportional(10.5),
                     DIM,
@@ -2055,7 +2254,8 @@ fn player_bar(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             x += 64.0;
             let np = app.current.as_ref().map(|n| (n.card.clone(), n.duration));
             if let Some((card, _dur)) = &np {
-                ui.painter().rect_filled(art, 8.0, PANEL2);
+                ui.painter()
+                    .rect_filled(art, squircle_radius(art) as f32, PANEL2);
                 ui.painter().text(
                     art.center(),
                     egui::Align2::CENTER_CENTER,
@@ -2079,7 +2279,8 @@ fn player_bar(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                     DIM,
                 );
             } else {
-                ui.painter().rect_filled(art, 8.0, PANEL2);
+                ui.painter()
+                    .rect_filled(art, squircle_radius(art) as f32, PANEL2);
                 ui.painter().text(
                     egui::pos2(x, y_mid),
                     egui::Align2::LEFT_CENTER,
@@ -2090,14 +2291,15 @@ fn player_bar(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             }
 
             // transport: centered across the whole bar
-            let cx = bar_rect.center().x;
             let slots = [-78.0f32, -39.0, 0.0, 39.0, 78.0];
             let labels = ["shuffle", "prev", "play", "next", "repeat"];
             for (slot, label) in slots.iter().zip(labels) {
                 let center = egui::pos2(cx + slot, y_mid);
                 match label {
                     "shuffle" => {
-                        bar_icon(ui, center, shuffle_icon);
+                        if bar_icon_state(ui, center, shuffle_icon, app.shuffle) {
+                            app.toggle_shuffle();
+                        }
                     }
                     "prev" => {
                         if bar_icon(ui, center, prev_icon) {
@@ -2115,35 +2317,41 @@ fn player_bar(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                         }
                     }
                     "repeat" => {
-                        bar_icon(ui, center, repeat_icon);
+                        let one = app.repeat == fastube_core::queue::Repeat::One;
+                        let draw: DrawFn = if one { repeat_one_icon } else { repeat_icon };
+                        let active = app.repeat != fastube_core::queue::Repeat::Off;
+                        if bar_icon_state(ui, center, draw, active) {
+                            app.cycle_repeat();
+                        }
                     }
                     _ => {}
                 }
             }
 
-            // right cluster: mute, volume track, %, devices, lyrics, queue, fullscreen
-            let mut rx = bar_rect.right() - 16.0;
+            // right cluster: mute, volume track, %, devices, lyrics, queue,
+            // fullscreen (compact 22px icon boxes)
+            let mut rx = bar_rect.right() - 18.0;
             let fs = bar_icon_at(
                 ui,
-                egui::Rect::from_center_size(egui::pos2(rx - 15.0, y_mid), egui::vec2(30.0, 30.0)),
+                egui::Rect::from_center_size(egui::pos2(rx - 11.0, y_mid), egui::vec2(22.0, 22.0)),
                 fullscreen_icon,
             );
-            rx -= 36.0;
+            rx -= 28.0;
             let qbtn = bar_icon_at(
                 ui,
-                egui::Rect::from_center_size(egui::pos2(rx - 15.0, y_mid), egui::vec2(30.0, 30.0)),
+                egui::Rect::from_center_size(egui::pos2(rx - 11.0, y_mid), egui::vec2(22.0, 22.0)),
                 queue_icon,
             );
-            rx -= 36.0;
+            rx -= 28.0;
             bar_icon_at(
                 ui,
-                egui::Rect::from_center_size(egui::pos2(rx - 15.0, y_mid), egui::vec2(30.0, 30.0)),
+                egui::Rect::from_center_size(egui::pos2(rx - 11.0, y_mid), egui::vec2(22.0, 22.0)),
                 mic_icon,
             );
-            rx -= 36.0;
+            rx -= 28.0;
             bar_icon_at(
                 ui,
-                egui::Rect::from_center_size(egui::pos2(rx - 15.0, y_mid), egui::vec2(30.0, 30.0)),
+                egui::Rect::from_center_size(egui::pos2(rx - 11.0, y_mid), egui::vec2(22.0, 22.0)),
                 devices_icon,
             );
             rx -= 40.0;
@@ -2264,11 +2472,27 @@ fn icon_button_on(ui: &mut egui::Ui, size: f32, enabled: bool, draw: DrawFn) -> 
 }
 
 fn bar_icon(ui: &mut egui::Ui, center: egui::Pos2, draw: DrawFn) -> bool {
-    bar_icon_at(
-        ui,
-        egui::Rect::from_center_size(center, egui::vec2(32.0, 32.0)),
-        draw,
-    )
+    bar_icon_state(ui, center, draw, false)
+}
+
+/// Bar icon with an on/off state: active icons glow accent.
+fn bar_icon_state(ui: &mut egui::Ui, center: egui::Pos2, draw: DrawFn, active: bool) -> bool {
+    let rect = egui::Rect::from_center_size(center, egui::vec2(32.0, 32.0));
+    let id = egui::Id::unique(("baricon", rect.left() as i32, rect.top() as i32));
+    let resp = ui.interact(rect, id, egui::Sense::click());
+    let color = if active {
+        ACCENT
+    } else if resp.hovered() {
+        FG
+    } else {
+        DIM
+    };
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, 8.0, egui::Color32::from_white_alpha(12));
+    }
+    draw(ui.painter(), rect, color);
+    resp.clicked()
 }
 
 fn bar_icon_at(
@@ -2288,28 +2512,22 @@ fn bar_icon_at(
 }
 
 fn play_button(ui: &mut egui::Ui, center: egui::Pos2, playing: bool) -> bool {
-    let rect = egui::Rect::from_center_size(center, egui::vec2(38.0, 38.0));
+    let rect = egui::Rect::from_center_size(center, egui::vec2(34.0, 34.0));
     let resp = ui.interact(rect, egui::Id::unique("playbtn"), egui::Sense::click());
-    ui.painter().circle_filled(rect.center(), 19.0, FG);
-    let icon_c = BG;
     let p = ui.painter();
+    if resp.hovered() {
+        p.circle_filled(rect.center(), 20.0, egui::Color32::from_white_alpha(12));
+    }
+    // lucide play / pause glyphs, filled
+    let sq = egui::Rect::from_center_size(rect.center(), egui::vec2(24.0, 24.0));
     if playing {
-        let w = 5.0;
-        let gap = 4.0;
-        for dx in [-(w + gap) / 2.0, (w + gap) / 2.0] {
-            let bar = egui::Rect::from_center_size(
-                egui::pos2(rect.center().x + dx, rect.center().y),
-                egui::vec2(w, 14.0),
-            );
-            p.rect_filled(bar, 1.5, icon_c);
+        for x0 in [6.0f32, 14.0] {
+            let bar = egui::Rect::from_min_size(lx(sq, x0, 4.0), egui::vec2(4.0, 16.0));
+            p.rect_filled(bar, 2.0, FG);
         }
     } else {
-        let tri = vec![
-            egui::pos2(rect.center().x - 3.0, rect.center().y - 8.0),
-            egui::pos2(rect.center().x - 3.0, rect.center().y + 8.0),
-            egui::pos2(rect.center().x + 8.0, rect.center().y),
-        ];
-        p.add(egui::Shape::convex_polygon(tri, icon_c, egui::Stroke::NONE));
+        let tri = vec![lx(sq, 6.0, 4.0), lx(sq, 6.0, 20.0), lx(sq, 19.5, 12.0)];
+        p.add(egui::Shape::convex_polygon(tri, FG, egui::Stroke::NONE));
     }
     resp.clicked()
 }
@@ -2428,38 +2646,95 @@ fn next_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
     );
 }
 
+/// Lucide `shuffle`: two crossing paths with arrowheads at both right ends.
 fn shuffle_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
-    let stroke = egui::Stroke::new(1.8, c);
-    let (l, t, rt, b) = (
-        r.left() + 5.0,
-        r.top() + 9.0,
-        r.right() - 8.0,
-        r.bottom() - 9.0,
-    );
-    p.line_segment([egui::pos2(l, t), egui::pos2(l + 8.0, t)], stroke);
-    p.line_segment([egui::pos2(l + 8.0, t), egui::pos2(rt, b)], stroke);
-    p.line_segment([egui::pos2(l, b), egui::pos2(l + 8.0, b)], stroke);
-    p.line_segment([egui::pos2(l + 8.0, b), egui::pos2(rt, t)], stroke);
-    arrow_head(p, egui::pos2(rt + 3.0, t), egui::vec2(1.0, 0.0), c);
-    arrow_head(p, egui::pos2(rt + 3.0, b), egui::vec2(1.0, 0.0), c);
+    let stroke = egui::Stroke::new(2.0 / 24.0 * r.width(), c);
+    // bottom-left curve sweeping up to the top-right arrow
+    p.add(egui::Shape::line(
+        vec![
+            lx(r, 2.0, 18.0),
+            lx(r, 3.4, 18.0),
+            lx(r, 6.7, 16.3),
+            lx(r, 12.8, 7.7),
+            lx(r, 16.1, 6.0),
+            lx(r, 22.0, 6.0),
+        ],
+        stroke,
+    ));
+    // top-right arrowhead
+    p.add(egui::Shape::line(
+        vec![lx(r, 18.0, 2.0), lx(r, 22.0, 6.0), lx(r, 18.0, 10.0)],
+        stroke,
+    ));
+    // short stub leaving the bottom-left corner
+    p.add(egui::Shape::line(
+        vec![lx(r, 2.0, 6.0), lx(r, 3.9, 6.0), lx(r, 7.5, 8.2)],
+        stroke,
+    ));
+    // top-right curve sweeping down to the bottom-right arrow
+    p.add(egui::Shape::line(
+        vec![
+            lx(r, 22.0, 18.0),
+            lx(r, 16.1, 18.0),
+            lx(r, 12.8, 16.2),
+            lx(r, 12.3, 15.4),
+        ],
+        stroke,
+    ));
+    // bottom-right arrowhead
+    p.add(egui::Shape::line(
+        vec![lx(r, 18.0, 14.0), lx(r, 22.0, 18.0), lx(r, 18.0, 22.0)],
+        stroke,
+    ));
 }
 
+/// Lucide `repeat`: rounded loop with two arrowheads.
 fn repeat_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
-    let stroke = egui::Stroke::new(1.8, c);
-    let c0 = r.center();
-    let rad = 8.0;
-    // manual arc: most of a circle with a gap, arrowhead at the end
-    let a_start = std::f32::consts::PI * 0.25;
-    let a_end = std::f32::consts::PI * 1.75;
-    let pts: Vec<egui::Pos2> = (0..=20)
-        .map(|i| {
-            let a = a_start + (a_end - a_start) * (i as f32 / 20.0);
-            egui::pos2(c0.x + a.cos() * rad, c0.y + a.sin() * rad)
-        })
-        .collect();
-    let tip = *pts.last().unwrap();
-    p.add(egui::Shape::line(pts, stroke));
-    arrow_head(p, tip, egui::vec2(a_end.sin(), -a_end.cos()), c);
+    let stroke = egui::Stroke::new(2.0 / 24.0 * r.width(), c);
+    // top rail: right end, left through the rounded corner, down a bit
+    p.add(egui::Shape::line(
+        vec![
+            lx(r, 17.0, 6.0),
+            lx(r, 7.6, 6.0),
+            lx(r, 5.2, 7.0),
+            lx(r, 3.4, 9.4),
+            lx(r, 3.0, 11.0),
+        ],
+        stroke,
+    ));
+    // top arrowhead
+    p.add(egui::Shape::line(
+        vec![lx(r, 17.0, 2.0), lx(r, 21.0, 6.0), lx(r, 17.0, 10.0)],
+        stroke,
+    ));
+    // bottom rail
+    p.add(egui::Shape::line(
+        vec![
+            lx(r, 7.0, 18.0),
+            lx(r, 16.4, 18.0),
+            lx(r, 18.8, 17.0),
+            lx(r, 20.6, 14.6),
+            lx(r, 21.0, 13.0),
+        ],
+        stroke,
+    ));
+    // bottom arrowhead
+    p.add(egui::Shape::line(
+        vec![lx(r, 7.0, 22.0), lx(r, 3.0, 18.0), lx(r, 7.0, 14.0)],
+        stroke,
+    ));
+}
+
+/// Lucide `repeat-1`: the loop with a 1 knocked into the middle.
+fn repeat_one_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
+    repeat_icon(p, r, c);
+    p.text(
+        egui::pos2(r.center().x, r.center().y - 0.5),
+        egui::Align2::CENTER_CENTER,
+        "1",
+        egui::FontId::proportional(10.0),
+        c,
+    );
 }
 
 /// Lucide `speaker` for the devices button.
@@ -2497,15 +2772,15 @@ fn mic_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
     // pen stroke leaning down-left from the head
     p.line_segment([lx(r, 11.0, 7.6), lx(r, 5.5, 15.6)], stroke);
     p.line_segment([lx(r, 5.5, 15.6), lx(r, 6.9, 17.0)], stroke);
-    // the underline flourish
+    // the underline flourish: a smooth sweep under the head
     p.add(egui::Shape::line(
         vec![
             lx(r, 16.5, 21.2),
-            lx(r, 14.0, 20.4),
-            lx(r, 12.0, 20.1),
-            lx(r, 9.5, 20.6),
-            lx(r, 7.6, 21.3),
-            lx(r, 6.1, 19.0),
+            lx(r, 13.5, 21.7),
+            lx(r, 10.5, 21.6),
+            lx(r, 8.0, 20.9),
+            lx(r, 6.3, 19.8),
+            lx(r, 5.6, 18.6),
             lx(r, 5.5, 17.5),
         ],
         stroke,
@@ -2556,14 +2831,6 @@ fn fullscreen_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
         p.line_segment([seg.0, seg.1], stroke);
         p.line_segment([seg.1, seg.2], stroke);
     }
-}
-
-fn arrow_head(p: &egui::Painter, tip: egui::Pos2, dir: egui::Vec2, c: egui::Color32) {
-    let dir = dir.normalized();
-    let back = tip - dir * 5.0;
-    let perp = egui::vec2(-dir.y, dir.x) * 3.0;
-    let tri = vec![tip, back + perp, back - perp];
-    p.add(egui::Shape::convex_polygon(tri, c, egui::Stroke::NONE));
 }
 
 // ---------- shell icons (title bar, sidebar, rows) ----------
@@ -2623,6 +2890,22 @@ fn lx(r: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
         r.left() + x / 24.0 * r.width(),
         r.top() + y / 24.0 * r.height(),
     )
+}
+
+/// iOS-style squircle corner radius for an art tile: 18% of the side.
+fn squircle_radius(rect: egui::Rect) -> u8 {
+    (rect.width().min(rect.height()) * 0.18).clamp(3.0, 34.0) as u8
+}
+
+/// Soft hover pill behind a row, painted before its content so the text
+/// stays on top. Rect must be known ahead of layout (fixed-height rows).
+fn hover_pill(ui: &egui::Ui, rect: egui::Rect) {
+    let hovered = ui
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|m| rect.contains(m));
+    if hovered {
+        ui.painter().rect_filled(rect, 10.0, PANEL2);
+    }
 }
 
 /// Lucide `house`.

@@ -10,6 +10,7 @@ use crate::error::{Error, Result};
 /// A client for the WEB_REMIX endpoints: search, browse, next, history and
 /// library calls. Anonymous requests work for public content; library and
 /// history need [`BrowserAuth`].
+#[derive(Clone)]
 pub struct WebClient {
     http: reqwest::Client,
     auth: Option<BrowserAuth>,

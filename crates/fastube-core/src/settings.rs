@@ -44,6 +44,9 @@ pub struct Settings {
     /// When the queue runs dry, fetch a YouTube radio to keep playing.
     /// Off = playback stops after the last queued track.
     pub radio_autoplay: bool,
+    /// Keep the player bar visible while nothing plays. Off = the bar only
+    /// appears once a song starts.
+    pub show_idle_player_bar: bool,
 }
 
 impl Default for Settings {
@@ -57,6 +60,7 @@ impl Default for Settings {
             normalize: true,
             volume: 0.62,
             radio_autoplay: true,
+            show_idle_player_bar: false,
         }
     }
 }

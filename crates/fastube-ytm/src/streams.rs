@@ -339,29 +339,53 @@ async fn hls_bytes(client: &crate::web::WebClient, manifest_url: &str) -> Result
             .map_err(Error::Http)?;
         bytes.extend_from_slice(&chunk);
     }
-    let mut n = 0usize;
-    for line in media.lines() {
-        let seg = line.trim();
-        if seg.is_empty() || seg.starts_with('#') {
-            continue;
-        }
-        let url = join_url(&media_url, seg);
-        let chunk = client
-            .http()
-            .get(&url)
-            .send()
-            .await
-            .map_err(Error::Http)?
-            .error_for_status()
-            .map_err(Error::Http)?
-            .bytes()
-            .await
-            .map_err(Error::Http)?;
-        bytes.extend_from_slice(&chunk);
-        n += 1;
-    }
-    if n == 0 {
+    let seg_urls: Vec<String> = media
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|seg| join_url(&media_url, seg))
+        .collect();
+    if seg_urls.is_empty() {
         return Err(Error::Protocol("HLS media playlist had no segments".into()));
+    }
+    // googlevideo rate-limits each connection to a few dozen kB/s; fetch
+    // segments in parallel batches so a full track lands in seconds
+    let http = client.http().clone();
+    let mut fetched: Vec<(usize, Vec<u8>)> = Vec::with_capacity(seg_urls.len());
+    for start in (0..seg_urls.len()).step_by(8) {
+        let end = (start + 8).min(seg_urls.len());
+        let mut set = tokio::task::JoinSet::new();
+        for (i, url) in seg_urls[start..end].iter().enumerate() {
+            let http = http.clone();
+            let url = url.clone();
+            let idx = start + i;
+            set.spawn(async move {
+                let chunk = http
+                    .get(&url)
+                    .send()
+                    .await
+                    .map_err(Error::Http)?
+                    .error_for_status()
+                    .map_err(Error::Http)?
+                    .bytes()
+                    .await
+                    .map_err(Error::Http)?
+                    .to_vec();
+                Ok::<(usize, Vec<u8>), Error>((idx, chunk))
+            });
+        }
+        while let Some(joined) = set.join_next().await {
+            match joined {
+                Ok(res) => fetched.push(res?),
+                Err(e) => {
+                    return Err(Error::Protocol(format!("segment task failed: {e}")));
+                }
+            }
+        }
+    }
+    fetched.sort_by_key(|(i, _)| *i);
+    for (_, chunk) in &fetched {
+        bytes.extend_from_slice(chunk);
     }
     Ok(bytes)
 }

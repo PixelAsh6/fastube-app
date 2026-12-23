@@ -23,8 +23,12 @@ pub enum Job {
         card: SearchCard,
         serial: u64,
     },
-    /// Radio / autoplay queue for a video via the `next` endpoint.
-    Radio(String),
+    /// Radio / autoplay queue for a seed video, or for a mix playlist id
+    /// (mix ids embed their seed video, so one of the two is always set).
+    Radio {
+        seed: Option<String>,
+        playlist: Option<String>,
+    },
     /// Warm the byte cache with the next queue entries.
     Prefetch(Vec<String>),
     /// Decode the next queue entry from the prefetch cache so the engine
@@ -229,52 +233,67 @@ async fn load_step(
             .map(|r: SearchResult| JobResult::Search(r))
             .unwrap_or_else(|e| JobResult::Failed(format!("search: {e}"))),
         Job::Play { card, serial } => load_track(client, card, cache, order, serial).await,
-        Job::Radio(video_id) => fastube_ytm::next(client, &video_id, None)
-            .await
-            .map(|items: Vec<fastube_ytm::QueueItem>| {
-                // live "station" entries loop the same 30s window forever;
-                // they follow YT's "<name> Station" title template (sometimes
-                // leet-ified), and live entries carry duration "LIVE" or none.
-                // Songs only.
-                eprintln!("worker: radio ok, {} items", items.len());
-                JobResult::Queue(
-                    items
-                        .into_iter()
-                        .filter(|i| {
-                            !is_station_title(&i.title)
-                                && i.duration
-                                    .as_deref()
-                                    .is_some_and(|d| !d.eq_ignore_ascii_case("live"))
-                        })
-                        .map(|i| SearchCard {
-                            title: i.title,
-                            subtitle: i.author,
-                            video_id: i.video_id,
-                            playlist_id: i.playlist_id,
-                            browse_id: None,
-                            thumbnail: i.thumbnail,
-                        })
-                        .filter(|c| c.video_id.is_some())
-                        .collect(),
-                )
-            })
-            .unwrap_or_else(|e| JobResult::Failed(format!("radio: {e}"))),
+        Job::Radio { seed, playlist } => {
+            let Some(video_id) = seed.clone() else {
+                return Some(JobResult::Failed(
+                    "mix has no seed video yet; open a song first".into(),
+                ));
+            };
+            fastube_ytm::next(client, &video_id, playlist.as_deref())
+                .await
+                .map(|items: Vec<fastube_ytm::QueueItem>| {
+                    // live "station" entries loop the same 30s window forever;
+                    // they follow YT's "<name> Station" title template (sometimes
+                    // leet-ified), and live entries carry duration "LIVE" or none.
+                    // Songs only.
+                    eprintln!("worker: radio ok, {} items", items.len());
+                    JobResult::Queue(
+                        items
+                            .into_iter()
+                            .filter(|i| {
+                                !is_station_title(&i.title)
+                                    && i.duration
+                                        .as_deref()
+                                        .is_some_and(|d| !d.eq_ignore_ascii_case("live"))
+                            })
+                            .map(|i| SearchCard {
+                                title: i.title,
+                                subtitle: i.author,
+                                video_id: i.video_id,
+                                playlist_id: i.playlist_id,
+                                browse_id: None,
+                                thumbnail: i.thumbnail,
+                            })
+                            .filter(|c| c.video_id.is_some())
+                            .collect(),
+                    )
+                })
+                .unwrap_or_else(|e| JobResult::Failed(format!("radio: {e}")))
+        }
         Job::Prefetch(ids) => {
+            // fetch in parallel: each track takes seconds, and sequential
+            // prefetches left gaps when the user skipped ahead early
+            let client = std::sync::Arc::new(client.clone());
+            let mut set = tokio::task::JoinSet::new();
             for video_id in ids {
                 if cache.contains_key(&video_id) {
                     continue;
                 }
-                match download_track(client, &video_id).await {
-                    Ok((bytes, loudness_db)) => {
-                        order.push(video_id.clone());
-                        cache.insert(video_id, (bytes, loudness_db));
-                    }
-                    Err(e) => eprintln!("worker: prefetch {video_id} failed: {e}"),
+                let client = std::sync::Arc::clone(&client);
+                set.spawn(async move {
+                    let res = download_track(&client, &video_id).await;
+                    (video_id, res)
+                });
+            }
+            while let Some(joined) = set.join_next().await {
+                if let Ok((video_id, Ok((bytes, loudness_db)))) = joined {
+                    order.push(video_id.clone());
+                    cache.insert(video_id, (bytes, loudness_db));
                 }
-                while order.len() > CACHE_MAX_TRACKS {
-                    let evict = order.remove(0);
-                    cache.remove(&evict);
-                }
+            }
+            while order.len() > CACHE_MAX_TRACKS {
+                let evict = order.remove(0);
+                cache.remove(&evict);
             }
             return None;
         }
