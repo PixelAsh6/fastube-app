@@ -1010,23 +1010,24 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
             });
 
             // window strip: rounded-left rectangle with account pfp + the
-            // three window buttons
+            // three window buttons; everything is absolutely positioned so
+            // the row keeps its fixed height
             let strip_w = 232.0;
             let strip = egui::Rect::from_min_max(
                 egui::pos2(row_rect.right() - strip_w, row_rect.top()),
                 row_rect.right_bottom(),
             );
-            ui.painter()
-                .add(egui::Shape::Rect(egui::epaint::RectShape::filled(
-                    strip,
-                    egui::CornerRadius {
-                        nw: 10,
-                        ne: 0,
-                        sw: 10,
-                        se: 0,
-                    },
-                    PANEL,
-                )));
+            ui.painter().add(egui::epaint::RectShape::filled(
+                strip,
+                egui::CornerRadius {
+                    nw: 10,
+                    ne: 0,
+                    sw: 10,
+                    se: 0,
+                },
+                PANEL,
+            ));
+
             // account button: pfp circle, opens the settings menu
             let pfp = egui::Rect::from_center_size(
                 egui::pos2(strip.left() + 26.0, row_rect.center().y),
@@ -1054,58 +1055,51 @@ fn top_row(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 app.settings_open = !app.settings_open;
             }
 
-            // window controls: pinned to the right corner, compact lucide
-            // glyphs drawn square (the button rects are wider than tall)
-            let mut rx = strip.right() - 4.0;
-            let (r, resp) = ui.allocate_exact_size(egui::vec2(38.0, 30.0), egui::Sense::click());
-            let col = if resp.hovered() {
-                egui::Color32::WHITE
-            } else {
-                DIM
-            };
-            if resp.hovered() {
-                ui.painter()
-                    .rect_filled(r, 6.0, egui::Color32::from_rgb(0xc4, 0x2b, 0x1c));
-            }
-            win_close_icon(
-                ui.painter(),
-                egui::Rect::from_center_size(r.center(), egui::vec2(12.0, 12.0)),
-                col,
-            );
-            if resp.clicked() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-            rx -= 40.0;
-            let window_btn =
-                |ui: &mut egui::Ui, icon: fn(&egui::Painter, egui::Rect, egui::Color32)| -> bool {
-                    let (r, resp) =
-                        ui.allocate_exact_size(egui::vec2(38.0, 30.0), egui::Sense::click());
-                    let col = if resp.hovered() { FG } else { DIM };
-                    if resp.hovered() {
-                        ui.painter().rect_filled(r, 6.0, FG.gamma_multiply(0.08));
-                    }
-                    icon(
-                        ui.painter(),
-                        egui::Rect::from_center_size(r.center(), egui::vec2(12.0, 12.0)),
-                        col,
-                    );
-                    resp.clicked()
-                };
-            // the middle button mirrors the window state: maximize-2
-            // windowed, minimize-2 maximized
+            // the three window buttons, right-aligned inside the strip
             let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
             let max_icon: fn(&egui::Painter, egui::Rect, egui::Color32) = if maximized {
                 win_restore_icon
             } else {
                 win_max_icon
             };
-            if window_btn(ui, max_icon) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            let close_fn: fn(&egui::Painter, egui::Rect, egui::Color32) = win_close_icon;
+            let min_fn: fn(&egui::Painter, egui::Rect, egui::Color32) = win_min_icon;
+            for (i, (icon, kind)) in [(close_fn, 0u8), (max_icon, 1u8), (min_fn, 2u8)]
+                .into_iter()
+                .enumerate()
+            {
+                let r = egui::Rect::from_min_size(
+                    egui::pos2(
+                        strip.right() - 8.0 - (i + 1) as f32 * 38.0,
+                        row_rect.top() + 4.0,
+                    ),
+                    egui::vec2(36.0, 30.0),
+                );
+                let resp =
+                    ui.interact(r, egui::Id::unique("tbtn").with(kind), egui::Sense::click());
+                let col = if resp.hovered() { FG } else { DIM };
+                if resp.hovered() {
+                    if kind == 0 {
+                        ui.painter()
+                            .rect_filled(r, 6.0, egui::Color32::from_rgb(0xc4, 0x2b, 0x1c));
+                    } else {
+                        ui.painter().rect_filled(r, 6.0, FG.gamma_multiply(0.08));
+                    }
+                }
+                icon(
+                    ui.painter(),
+                    egui::Rect::from_center_size(r.center(), egui::vec2(12.0, 12.0)),
+                    col,
+                );
+                if !resp.clicked() {
+                    continue;
+                }
+                match kind {
+                    0 => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    1 => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized)),
+                    _ => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                }
             }
-            if window_btn(ui, win_min_icon) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-            }
-            let _ = rx;
         });
 }
 
@@ -2097,49 +2091,65 @@ fn video_card(app: &mut FasTubeApp, ui: &mut egui::Ui, card: &SearchCard, w: f32
     let col_rect =
         egui::Rect::from_min_size(ui.cursor().left_top(), egui::vec2(w, w * 0.5625 + 46.0));
     hover_pill(ui, col_rect);
-    let (rect, art) = ui.allocate_exact_size(egui::vec2(w, w * 0.5625), egui::Sense::click());
-    ui.painter()
-        .rect_filled(rect, squircle_radius(rect) as f32, PANEL2);
-    let letter = card.title.chars().next().unwrap_or('#').to_string();
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        letter,
-        egui::FontId::proportional(w * 0.3),
-        FG.gamma_multiply(0.5),
+    let resp = ui
+        .vertical(|ui| {
+            ui.set_width(w);
+            let (rect, art) =
+                ui.allocate_exact_size(egui::vec2(w, w * 0.5625), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(rect, squircle_radius(rect) as f32, PANEL2);
+            if let Some(url) = &card.thumbnail {
+                app.art(ui, rect, Some(url), 8);
+            } else {
+                let letter = card.title.chars().next().unwrap_or('#').to_string();
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    letter,
+                    egui::FontId::proportional(w * 0.3),
+                    FG.gamma_multiply(0.5),
+                );
+            }
+            if art.hovered()
+                || ui
+                    .input(|i| i.pointer.hover_pos())
+                    .is_some_and(|m| col_rect.contains(m))
+            {
+                // play triangle overlay
+                let cx = rect.center().x;
+                let cy = rect.center().y;
+                let s2 = 16.0f32;
+                let tri = vec![
+                    egui::pos2(cx - s2 * 0.5, cy - s2 * 0.7),
+                    egui::pos2(cx - s2 * 0.5, cy + s2 * 0.7),
+                    egui::pos2(cx + s2 * 0.7, cy),
+                ];
+                ui.painter()
+                    .add(egui::Shape::convex_polygon(tri, FG, egui::Stroke::NONE));
+            }
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(&card.title)
+                        .size(13.0)
+                        .strong()
+                        .color(FG),
+                )
+                .truncate(),
+            );
+            ui.add(
+                egui::Label::new(egui::RichText::new(&card.subtitle).size(11.5).color(DIM))
+                    .truncate(),
+            );
+        })
+        .response;
+    // clicking anywhere on the card opens it
+    let resp = ui.interact(
+        resp.rect,
+        egui::Id::unique(("vcard", &card.title, resp.rect.left() as i32)),
+        egui::Sense::click(),
     );
-    if let Some(url) = &card.thumbnail {
-        app.art(ui, rect, Some(url), 8);
-    }
-    if art.hovered() {
-        // play triangle overlay
-        let cx = rect.center().x;
-        let cy = rect.center().y;
-        let s = 16.0f32;
-        let tri = vec![
-            egui::pos2(cx - s * 0.5, cy - s * 0.7),
-            egui::pos2(cx - s * 0.5, cy + s * 0.7),
-            egui::pos2(cx + s * 0.7, cy),
-        ];
-        ui.painter()
-            .add(egui::Shape::convex_polygon(tri, FG, egui::Stroke::NONE));
-    }
-    ui.add_space(4.0);
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(&card.title)
-                .size(13.0)
-                .strong()
-                .color(FG),
-        )
-        .truncate(),
-    );
-    ui.add(egui::Label::new(egui::RichText::new(&card.subtitle).size(11.5).color(DIM)).truncate());
-    if art.clicked()
-        || ui
-            .interact(col_rect, egui::Id::unique("vcard"), egui::Sense::click())
-            .clicked()
-    {
+    if resp.clicked() {
         open_card(app, card);
     }
     ui.add_space(8.0);
@@ -3704,8 +3714,12 @@ fn mix(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
     egui::Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
-/// The app's current primary: art-sampled when playing, else the brand purple.
+/// The app's current primary: art-sampled while a song plays, brand purple
+/// whenever nothing does.
 fn primary(app: &FasTubeApp) -> egui::Color32 {
+    if app.current.is_none() {
+        return ACCENT;
+    }
     app.primary.unwrap_or(ACCENT)
 }
 
@@ -3713,7 +3727,7 @@ fn primary(app: &FasTubeApp) -> egui::Color32 {
 /// the content area, sidebar and queue panels.
 fn gradient_top(app: &FasTubeApp, darken: f32) -> egui::Color32 {
     let p = primary(app);
-    let dimmed = mix(p, BG, 0.45);
+    let dimmed = mix(p, BG, 0.72);
     let f = |c: u8| ((c as f32) * (1.0 - darken)) as u8;
     egui::Color32::from_rgb(f(dimmed.r()), f(dimmed.g()), f(dimmed.b()))
 }
