@@ -1457,19 +1457,27 @@ fn queue_overlay(
             );
             col.label(egui::RichText::new("Queue").heading().strong().color(FG));
             col.add_space(6.0);
-            col.label(
-                egui::RichText::new("NOW PLAYING")
-                    .small()
-                    .strong()
-                    .color(ACCENT),
-            );
             let np = app.current.as_ref().map(|n| (n.card.clone(), n.duration));
             if let Some((card, _)) = &np {
+                col.label(
+                    egui::RichText::new("NOW PLAYING")
+                        .small()
+                        .strong()
+                        .color(ACCENT),
+                );
                 panel_song_row(app, &mut col, card, true);
+                col.add_space(8.0);
             }
-            col.add_space(8.0);
             col.label(egui::RichText::new("NEXT UP").small().strong().color(DIM));
             let rows: Vec<SearchCard> = app.queue.clone();
+            if np.is_none() && rows.is_empty() {
+                col.add_space(10.0);
+                col.label(
+                    egui::RichText::new("Nothing queued yet. Play a song or a mix.")
+                        .size(12.5)
+                        .color(DIM),
+                );
+            }
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(&mut col, |ui| {
