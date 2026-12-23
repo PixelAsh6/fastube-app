@@ -23,6 +23,7 @@ progress/
 design/
 tools/
 question.md
+bugs.md
 graphify-out/
 
 # Reference clones (behaviour reference only, GPL repos: no code may leave them)
