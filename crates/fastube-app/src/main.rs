@@ -2305,6 +2305,10 @@ fn content(app: &mut FasTubeApp, ui: &mut egui::Ui) {
             // the window gradient painted in update() shows through
             let rect = ui.max_rect();
             let inner = rect.shrink2(egui::vec2(22.0, 14.0));
+            // the ONE authoritative content width: shelves size their cells
+            // from this, never from ui.available_width() (ratchets with
+            // overflow) or clip_rect (includes these margins)
+            let inner_w = inner.width();
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
             if !app.status.is_empty() {
                 ui.label(egui::RichText::new(&app.status).color(DIM).size(12.5));
@@ -2316,12 +2320,12 @@ fn content(app: &mut FasTubeApp, ui: &mut egui::Ui) {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(&mut ui, |ui| match page {
-                    Page::Home(shelves) => shelves_view(app, ui, &shelves),
-                    Page::Explore(shelves) => shelves_view(app, ui, &shelves),
-                    Page::Library => library_view(app, ui),
+                    Page::Home(shelves) => shelves_view(app, ui, &shelves, inner_w),
+                    Page::Explore(shelves) => shelves_view(app, ui, &shelves, inner_w),
+                    Page::Library => library_view(app, ui, inner_w),
                     Page::Album(a) => album_view(app, ui, &a),
-                    Page::Artist(a) => artist_view(app, ui, &a),
-                    Page::Search(result) => search_view(app, ui, &result),
+                    Page::Artist(a) => artist_view(app, ui, &a, inner_w),
+                    Page::Search(result) => search_view(app, ui, &result, inner_w),
                 });
             let _ = &mut ui;
         });
@@ -2363,17 +2367,17 @@ fn quad_gradient(
 
 /// Server-ordered shelves rendered by the shape YouTube picked for them.
 /// No app-side reordering: when YouTube moves a row, we move with it.
-fn shelves_view(app: &mut FasTubeApp, ui: &mut egui::Ui, shelves: &[Shelf]) {
+fn shelves_view(app: &mut FasTubeApp, ui: &mut egui::Ui, shelves: &[Shelf], avail: f32) {
     for shelf in shelves {
         if shelf.items.is_empty() {
             continue;
         }
-        render_shelf(app, ui, shelf);
+        render_shelf(app, ui, shelf, avail);
     }
 }
 
 /// One shelf: header (eyebrow, title, Play all / arrows) + its shape.
-fn render_shelf(app: &mut FasTubeApp, ui: &mut egui::Ui, shelf: &Shelf) {
+fn render_shelf(app: &mut FasTubeApp, ui: &mut egui::Ui, shelf: &Shelf, avail: f32) {
     if !shelf.eyebrow.is_empty() {
         ui.label(
             egui::RichText::new(shelf.eyebrow.to_uppercase())
@@ -2383,10 +2387,6 @@ fn render_shelf(app: &mut FasTubeApp, ui: &mut egui::Ui, shelf: &Shelf) {
         ui.add_space(1.0);
     }
     let key = egui::Id::unique(&shelf.title).with("carousel");
-    // The clip rect = the ScrollArea's VIEWPORT. available_width() here reads
-    // the content ui, whose width remembers last frame's overflow - a ratchet
-    // that inflated cells until the third column crossed the panel border.
-    let avail = ui.clip_rect().width();
     let per_view = match shelf.kind {
         // three columns x four rows per carousel page, like YouTube
         ShelfKind::SongList => 12,
@@ -2444,7 +2444,11 @@ fn render_shelf(app: &mut FasTubeApp, ui: &mut egui::Ui, shelf: &Shelf) {
 
     match shelf.kind {
         ShelfKind::SongList => {
-            let cell = (avail - 16.0 * 2.0) / 3.0;
+            // budget a generous 96px for the two column gaps: the measured
+            // row advance per cell drifts a few px past the set spacing, and
+            // a cell that ends even 15px past the viewport pushes its label
+            // ellipsis out of the clip (mid-glyph cuts, no dots)
+            let cell = (avail - 96.0) / 3.0;
             let items = window_slice(
                 &shelf.items,
                 app.carousel.get(&key.value()).copied(),
@@ -2455,9 +2459,17 @@ fn render_shelf(app: &mut FasTubeApp, ui: &mut egui::Ui, shelf: &Shelf) {
             for group in items.chunks(3) {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
+                    // hard clamp: nothing in the row may paint past the
+                    // viewport, whatever the effective widget advance is
+                    ui.set_max_width(avail);
                     for (ix, card) in group.iter().enumerate() {
                         let tint = tints[(ix + start + shelf.title.len()) % tints.len()];
                         song_row(app, ui, card, tint, cell);
+                        // a song_row must never be the row's LAST widget:
+                        // egui hands the last child unconstrained width, its
+                        // labels stop truncating, and the column bleeds into
+                        // whatever edge comes next
+                        ui.add_space(1.0);
                     }
                 });
                 start += group.len();
@@ -2470,8 +2482,10 @@ fn render_shelf(app: &mut FasTubeApp, ui: &mut egui::Ui, shelf: &Shelf) {
             let items = window_slice(&shelf.items, app.carousel.get(&key.value()).copied(), 6);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
+                ui.set_max_width(avail);
                 for card in &items {
                     video_card(app, ui, card, card_w);
+                    ui.add_space(1.0);
                 }
             });
         }
@@ -2706,15 +2720,10 @@ fn chips_row(app: &mut FasTubeApp, ui: &mut egui::Ui, items: &[SearchCard]) {
 }
 
 /// Library page: filter chips + the playlists grid with a Liked Music tile.
-fn library_view(app: &mut FasTubeApp, ui: &mut egui::Ui) {
+fn library_view(app: &mut FasTubeApp, ui: &mut egui::Ui, avail: f32) {
     if app.library.is_empty() {
         let _ = app.worker.jobs_tx.send(Job::Library);
-        ui.label(
-            egui::RichText::new("Loading your library...")
-                .color(DIM)
-                .size(15.0),
-        );
-        return;
+        // no transient loading strings: the worker result repaints the grid in
     }
     // filter chips row (Playlists active; other tabs land with their data)
     ui.horizontal(|ui| {
@@ -2748,8 +2757,7 @@ fn library_view(app: &mut FasTubeApp, ui: &mut egui::Ui) {
     ui.add_space(14.0);
 
     // grid: Liked Music special tile first, then the playlists
-    let card_w = 150.0;
-    let avail = ui.available_width();
+    let card_w = 180.0;
     let per_row = ((avail / (card_w + 14.0)) as usize).max(1);
     let tints = grid_tints();
     // the Liked Music tile leads every grid row layout: build one card list
@@ -2881,15 +2889,19 @@ fn like_tile_icon(p: &egui::Painter, center: egui::Pos2, c: egui::Color32) {
     p.add(egui::Shape::convex_polygon(hand, c, egui::Stroke::NONE));
 }
 
-fn shelf_grid(app: &mut FasTubeApp, ui: &mut egui::Ui, title: &str, items: &[SearchCard]) {
+fn shelf_grid(
+    app: &mut FasTubeApp,
+    ui: &mut egui::Ui,
+    title: &str,
+    items: &[SearchCard],
+    avail: f32,
+) {
     if items.is_empty() {
         return;
     }
     ui.label(egui::RichText::new(title).heading().strong().color(FG));
     ui.add_space(4.0);
     let card_w = 180.0;
-    // viewport width (clip rect), not the ratcheting content width
-    let avail = ui.clip_rect().width();
     let per_row = ((avail / (card_w + 14.0)) as usize).max(1);
     // "Listen again" stretches to dozens of entries; two rows keeps the
     // shelf a glance instead of a wall
@@ -2906,9 +2918,11 @@ fn shelf_grid(app: &mut FasTubeApp, ui: &mut egui::Ui, title: &str, items: &[Sea
     ];
     for row in items.chunks(per_row).take(max_rows) {
         ui.horizontal(|ui| {
+            ui.set_max_width(avail);
             for (ix, card) in row.iter().enumerate() {
                 let tint = tints[(ix + title.len()) % tints.len()];
                 card_widget(app, ui, card, tint, card_w);
+                ui.add_space(1.0);
             }
         });
         ui.add_space(6.0);
@@ -3167,7 +3181,12 @@ fn song_row(
     }
 }
 
-fn artist_view(app: &mut FasTubeApp, ui: &mut egui::Ui, artist: &fastube_ytm::ArtistPage) {
+fn artist_view(
+    app: &mut FasTubeApp,
+    ui: &mut egui::Ui,
+    artist: &fastube_ytm::ArtistPage,
+    avail: f32,
+) {
     ui.label(
         egui::RichText::new(&artist.name)
             .heading()
@@ -3216,10 +3235,10 @@ fn artist_view(app: &mut FasTubeApp, ui: &mut egui::Ui, artist: &fastube_ytm::Ar
         ("Singles", &artist.singles),
         ("Videos", &artist.videos),
     ] {
-        shelf_grid(app, ui, title, items);
+        shelf_grid(app, ui, title, items, avail);
     }
     for (title, items) in &artist.shelves {
-        shelf_grid(app, ui, title, items);
+        shelf_grid(app, ui, title, items, avail);
     }
 }
 
@@ -3426,7 +3445,7 @@ fn duration_secs(d: &str) -> Option<u32> {
     Some(total)
 }
 
-fn search_view(app: &mut FasTubeApp, ui: &mut egui::Ui, result: &SearchResult) {
+fn search_view(app: &mut FasTubeApp, ui: &mut egui::Ui, result: &SearchResult, avail: f32) {
     if let Some(top) = &result.top {
         ui.label(
             egui::RichText::new("Top result")
@@ -3462,7 +3481,7 @@ fn search_view(app: &mut FasTubeApp, ui: &mut egui::Ui, result: &SearchResult) {
         ("Playlists", result.playlists.clone()),
     ];
     for (title, items) in sections {
-        shelf_grid(app, ui, title, &items);
+        shelf_grid(app, ui, title, &items, avail);
     }
 }
 
