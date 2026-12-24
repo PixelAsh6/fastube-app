@@ -17,6 +17,8 @@ fn card(title: &str, video_id: &str) -> SearchCard {
         thumbnail: Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg".to_owned()),
         aspect: None,
         duration: None,
+        artist_id: None,
+        album_id: None,
     }
 }
 

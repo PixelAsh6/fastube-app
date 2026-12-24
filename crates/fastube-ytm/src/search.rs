@@ -19,6 +19,12 @@ pub struct SearchCard {
     pub aspect: Option<f32>,
     /// "3:42" style duration when the source row carries one
     pub duration: Option<String>,
+    /// The row's artist channel (UC...) when a run carries it: title/artist
+    /// clicks route to the artist page.
+    pub artist_id: Option<String>,
+    /// The row's album (MPREb...) when a run carries it: title clicks route
+    /// to the album page.
+    pub album_id: Option<String>,
 }
 
 /// A bare m:ss / h:mm:ss cell is a duration column, not subtitle text.
@@ -29,6 +35,37 @@ pub fn duration_like(text: &str) -> Option<String> {
         && t.matches(':').count() == 1
         && t.ends_with(|c: char| c.is_ascii_digit());
     ok.then(|| t.to_string())
+}
+
+/// First artist (UC...) and album (MPREb...) browse ids found in any
+/// navigation endpoint of the item, at any depth. Title and artist clicks
+/// route through these when the card's own endpoint is only a watch link.
+fn nav_artist_album(value: &Value) -> (Option<String>, Option<String>) {
+    fn walk(v: &Value, artist: &mut Option<String>, album: &mut Option<String>, depth: u32) {
+        if depth > 14 || (artist.is_some() && album.is_some()) {
+            return;
+        }
+        if let Some(id) = v["browseEndpoint"]["browseId"].as_str() {
+            if artist.is_none() && id.starts_with("UC") {
+                *artist = Some(id.to_owned());
+            } else if album.is_none() && id.starts_with("MPREb") {
+                *album = Some(id.to_owned());
+            }
+        }
+        if let Some(o) = v.as_object() {
+            for child in o.values() {
+                walk(child, artist, album, depth + 1);
+            }
+        } else if let Some(a) = v.as_array() {
+            for child in a {
+                walk(child, artist, album, depth + 1);
+            }
+        }
+    }
+    let mut artist = None;
+    let mut album = None;
+    walk(value, &mut artist, &mut album, 0);
+    (artist, album)
 }
 
 /// Everything a plain search returned, grouped by the shelf titles YouTube
@@ -132,6 +169,7 @@ pub fn card_from_any(renderer: &Value) -> Option<SearchCard> {
             .as_str()
             .map(str::to_owned);
         let (thumbnail, aspect) = best_thumbnail(renderer);
+        let (artist_id, album_id) = nav_artist_album(renderer);
         return Some(SearchCard {
             title,
             subtitle,
@@ -141,6 +179,8 @@ pub fn card_from_any(renderer: &Value) -> Option<SearchCard> {
             thumbnail,
             aspect,
             duration: None,
+            artist_id,
+            album_id,
         });
     }
     None
@@ -175,6 +215,7 @@ fn card_from_item(item: &Value) -> Option<SearchCard> {
         .join(" · ");
     let (video_id, browse_id, playlist_id) = card_id(item);
     let (thumbnail, aspect) = best_thumbnail(item);
+    let (artist_id, album_id) = nav_artist_album(item);
     Some(SearchCard {
         title,
         subtitle,
@@ -184,6 +225,8 @@ fn card_from_item(item: &Value) -> Option<SearchCard> {
         thumbnail,
         aspect,
         duration,
+        artist_id,
+        album_id,
     })
 }
 
@@ -215,6 +258,7 @@ fn card_from_top(item: &Value) -> Option<SearchCard> {
         .as_str()
         .map(str::to_owned);
     let (thumbnail, aspect) = best_thumbnail(item);
+    let (artist_id, album_id) = nav_artist_album(item);
     Some(SearchCard {
         title,
         subtitle,
@@ -224,6 +268,8 @@ fn card_from_top(item: &Value) -> Option<SearchCard> {
         thumbnail,
         aspect,
         duration: None,
+        artist_id,
+        album_id,
     })
 }
 

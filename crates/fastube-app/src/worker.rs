@@ -278,6 +278,8 @@ async fn load_step(
                                 thumbnail: i.thumbnail,
                                 aspect: None,
                                 duration: i.duration,
+                                artist_id: None,
+                                album_id: None,
                             })
                             .filter(|c| c.video_id.is_some())
                             .collect(),
@@ -360,17 +362,28 @@ async fn load_step(
             })
             .unwrap_or_else(|e| JobResult::Failed(format!("account: {e}"))),
         Job::Image(url) => {
-            let bytes = match client.http().get(&url).send().await {
-                Ok(resp) => match resp.bytes().await {
-                    Ok(b) => b.to_vec(),
-                    Err(e) => {
-                        eprintln!("worker: art fetch failed: {e}");
-                        return Some(JobResult::ArtFailed { url });
-                    }
-                },
-                Err(e) => {
-                    eprintln!("worker: art fetch failed: {e}");
-                    return Some(JobResult::ArtFailed { url });
+            // disk cache: the same cover never downloads twice
+            let dir = art_cache_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let cache_path = dir.join(format!("{}.img", cache_key(&url)));
+            let bytes = match std::fs::read(&cache_path) {
+                Ok(b) => b,
+                Err(_) => {
+                    let fetched = match client.http().get(&url).send().await {
+                        Ok(resp) => match resp.bytes().await {
+                            Ok(b) => b.to_vec(),
+                            Err(e) => {
+                                eprintln!("worker: art fetch failed: {e}");
+                                return Some(JobResult::ArtFailed { url });
+                            }
+                        },
+                        Err(e) => {
+                            eprintln!("worker: art fetch failed: {e}");
+                            return Some(JobResult::ArtFailed { url });
+                        }
+                    };
+                    let _ = std::fs::write(&cache_path, &fetched);
+                    fetched
                 }
             };
             match image::load_from_memory(&bytes) {
@@ -435,6 +448,36 @@ pub fn appdata_dir() -> std::path::PathBuf {
 
 pub fn settings_path() -> std::path::PathBuf {
     appdata_dir().join("settings.json")
+}
+
+/// Album-art disk cache: fetched covers land here keyed by an fnv1a hash of
+/// their url, so replays and the fullscreen hi-res variant cost no traffic.
+pub fn art_cache_dir() -> std::path::PathBuf {
+    appdata_dir().join("cache").join("art")
+}
+
+fn cache_key(url: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in url.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// Wipe the art cache (settings "Clear cache"); returns freed bytes.
+pub fn clear_art_cache() -> u64 {
+    let dir = art_cache_dir();
+    let mut freed = 0u64;
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            if let Ok(md) = e.metadata() {
+                freed += md.len();
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    freed
 }
 
 /// Stream URL -> byte payload (HLS segments or progressive download) plus

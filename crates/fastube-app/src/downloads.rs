@@ -226,6 +226,8 @@ mod tests {
             thumbnail: None,
             aspect: None,
             duration: None,
+            artist_id: None,
+            album_id: None,
         };
         index_track(&mut entries, Path::new("new/path.m4a"), &card, &index_path).unwrap();
         assert_eq!(entries.len(), 1);

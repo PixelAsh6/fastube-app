@@ -100,6 +100,8 @@ fn shelf_from_carousel(section: &Value) -> Option<Shelf> {
                 thumbnail: None,
                 aspect: None,
                 duration: None,
+                artist_id: None,
+                album_id: None,
             });
         }
     }
@@ -209,6 +211,8 @@ fn shelf_from_tiles(section: &Value) -> Option<Shelf> {
             thumbnail: None,
             aspect: None,
             duration: None,
+            artist_id: None,
+            album_id: None,
         });
     }
     if items.is_empty() {
