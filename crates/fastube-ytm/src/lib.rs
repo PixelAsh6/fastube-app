@@ -41,12 +41,16 @@ mod browse;
 mod client;
 mod context;
 mod error;
+mod lyrics;
 mod nav;
 mod parsers;
 mod search;
 mod streams;
 mod types;
 mod web;
+
+pub use lyrics::Lyrics;
+pub use lyrics::fetch as fetch_lyrics;
 
 pub use artist::{ArtistPage, artist, parse_artist};
 pub use auth::BrowserAuth;

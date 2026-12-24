@@ -8,8 +8,8 @@ use fastube_audio::StagedTrack;
 use fastube_audio::decode::decode_bytes;
 use fastube_ytm::Shelf;
 use fastube_ytm::{
-    AlbumPage, ArtistPage, BrowserAuth, SearchCard, SearchResult, Want, WebClient, account_info,
-    album, artist, audio_stream, explore, home, search, stream_bytes,
+    AlbumPage, ArtistPage, BrowserAuth, Lyrics, SearchCard, SearchResult, Want, WebClient,
+    account_info, album, artist, audio_stream, explore, fetch_lyrics, home, search, stream_bytes,
 };
 
 pub enum Job {
@@ -39,6 +39,11 @@ pub enum Job {
     Library,
     /// Signed-in account name + avatar (title bar pfp, settings pane).
     Account,
+    /// Synced lyrics for the current track (LRCLIB, free + keyless).
+    Lyrics {
+        artist: String,
+        title: String,
+    },
     /// Fetch + decode one art image; errors stay silent (tiles show).
     Image(String),
     /// Save a track to the downloads folder per the current settings.
@@ -75,6 +80,11 @@ pub enum JobResult {
     Account {
         name: String,
         thumb: Option<String>,
+    },
+    /// Lyrics for a track; None = nothing known to LRCLIB.
+    Lyrics {
+        key: String,
+        lyrics: Option<Lyrics>,
     },
     /// Decoded artwork: rgba8 pixels ready for a texture.
     Art {
@@ -361,6 +371,13 @@ async fn load_step(
                 thumb: info.thumb,
             })
             .unwrap_or_else(|e| JobResult::Failed(format!("account: {e}"))),
+        Job::Lyrics { artist, title } => {
+            let key = format!("{artist}|{title}");
+            fetch_lyrics(client, &artist, &title)
+                .await
+                .map(|lyrics| JobResult::Lyrics { key, lyrics })
+                .unwrap_or_else(|e| JobResult::Failed(format!("lyrics: {e}")))
+        }
         Job::Image(url) => {
             // disk cache: the same cover never downloads twice
             let dir = art_cache_dir();
