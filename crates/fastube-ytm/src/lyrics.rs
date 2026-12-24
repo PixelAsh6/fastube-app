@@ -15,15 +15,41 @@ pub struct Lyrics {
 }
 
 /// Fetch lyrics for a track. `Ok(None)` = no lyrics known to LRCLIB.
+/// Tries the strict get endpoint first, then a free-text search (artist
+/// names from shelf subtitles often carry feat-credit noise).
 pub async fn fetch(client: &WebClient, artist: &str, title: &str) -> Result<Option<Lyrics>> {
-    let url = format!(
+    let get_url = format!(
         "https://lrclib.net/api/get?artist_name={}&track_name={}",
         urlencode(artist),
         urlencode(title)
     );
+    if let Some(l) = fetch_url(client, &get_url).await? {
+        return Ok(Some(l));
+    }
+    let q = format!("{artist} {title}");
+    let search_url = format!("https://lrclib.net/api/search?q={}", urlencode(&q));
+    if let Some(v) = fetch_json(client, &search_url).await?
+        && let Some(list) = v.as_array()
+    {
+        // first hit that actually carries synced or plain text
+        for hit in list {
+            let synced = hit["syncedLyrics"].as_str().and_then(parse_lrc);
+            let plain = hit["plainLyrics"]
+                .as_str()
+                .map(str::to_owned)
+                .filter(|s| !s.trim().is_empty());
+            if synced.is_some() || plain.is_some() {
+                return Ok(Some(Lyrics { synced, plain }));
+            }
+        }
+    }
+    Ok(None)
+}
+
+async fn fetch_json(client: &WebClient, url: &str) -> Result<Option<Value>> {
     let resp = client
         .http()
-        .get(&url)
+        .get(url)
         .header(
             "User-Agent",
             "fastube/0.1 (https://github.com/PixelAsh6/fastube-app)",
@@ -33,9 +59,12 @@ pub async fn fetch(client: &WebClient, artist: &str, title: &str) -> Result<Opti
     if !resp.status().is_success() {
         return Ok(None);
     }
-    let v: Value = match resp.json().await {
-        Ok(v) => v,
-        Err(_) => return Ok(None),
+    Ok(resp.json().await.ok())
+}
+
+async fn fetch_url(client: &WebClient, url: &str) -> Result<Option<Lyrics>> {
+    let Some(v) = fetch_json(client, url).await? else {
+        return Ok(None);
     };
     let synced = v["syncedLyrics"].as_str().and_then(parse_lrc);
     let plain = v["plainLyrics"]

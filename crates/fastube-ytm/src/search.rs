@@ -92,6 +92,19 @@ fn runs_text(column: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// Normalize a subtitle: drop the "N plays" stat runs nobody asked for and
+/// unify separators to " · " so every downstream split works.
+fn clean_sub(segments: Vec<String>) -> String {
+    segments
+        .into_iter()
+        .filter(|seg| {
+            let low = seg.trim().to_lowercase();
+            !(low.ends_with("plays") || low.ends_with("views"))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 fn card_id(item: &Value) -> (Option<String>, Option<String>, Option<String>) {
     let endpoint = &item["flexColumns"][0]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"]
         [0]["navigationEndpoint"];
@@ -154,9 +167,11 @@ pub fn card_from_any(renderer: &Value) -> Option<SearchCard> {
         let subtitle = renderer["subtitle"]["runs"]
             .as_array()
             .map(|runs| {
-                runs.iter()
-                    .filter_map(|r| r["text"].as_str())
-                    .collect::<String>()
+                clean_sub(
+                    runs.iter()
+                        .filter_map(|r| r["text"].as_str().map(str::to_owned))
+                        .collect(),
+                )
             })
             .unwrap_or_default();
         let playlist_id = endpoint["watchPlaylistEndpoint"]["playlistId"]
@@ -196,23 +211,24 @@ fn card_from_item(item: &Value) -> Option<SearchCard> {
         return None;
     }
     let mut duration = None;
-    let subtitle = columns
-        .iter()
-        .skip(1)
-        .filter_map(|c| {
-            let t = runs_text(c);
-            if t.is_empty() {
-                return None;
-            }
-            // a bare m:ss cell is the duration column
-            if let Some(d) = duration_like(&t) {
-                duration = Some(d);
-                return None;
-            }
-            Some(t)
-        })
-        .collect::<Vec<_>>()
-        .join(" · ");
+    let subtitle = clean_sub(
+        columns
+            .iter()
+            .skip(1)
+            .filter_map(|c| {
+                let t = runs_text(c);
+                if t.is_empty() {
+                    return None;
+                }
+                // a bare m:ss cell is the duration column
+                if let Some(d) = duration_like(&t) {
+                    duration = Some(d);
+                    return None;
+                }
+                Some(t)
+            })
+            .collect(),
+    );
     let (video_id, browse_id, playlist_id) = card_id(item);
     let (thumbnail, aspect) = best_thumbnail(item);
     let (artist_id, album_id) = nav_artist_album(item);

@@ -39,6 +39,11 @@ pub enum Job {
     Library,
     /// Signed-in account name + avatar (title bar pfp, settings pane).
     Account,
+    /// Rate a song like/dislike through the signed-in account.
+    Rate {
+        video: String,
+        dislike: bool,
+    },
     /// Synced lyrics for the current track (LRCLIB, free + keyless).
     Lyrics {
         artist: String,
@@ -371,6 +376,20 @@ async fn load_step(
                 thumb: info.thumb,
             })
             .unwrap_or_else(|e| JobResult::Failed(format!("account: {e}"))),
+        Job::Rate { video, dislike } => {
+            // fire-and-forget: no result surface, failures stay in the log
+            if let Some(a) = account {
+                let status = if dislike {
+                    fastube_ytm::LikeStatus::Dislike
+                } else {
+                    fastube_ytm::LikeStatus::Like
+                };
+                if let Err(e) = a.rate_song(&video, status).await {
+                    eprintln!("worker: rate failed: {e}");
+                }
+            }
+            return None;
+        }
         Job::Lyrics { artist, title } => {
             let key = format!("{artist}|{title}");
             fetch_lyrics(client, &artist, &title)

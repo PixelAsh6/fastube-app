@@ -133,6 +133,11 @@ struct FasTubeApp {
     lyrics_for: Option<String>,
     /// Window was maximized before entering fullscreen; restored on exit.
     fs_was_maximized: bool,
+    /// Applied the frame AFTER fullscreen exit (same-batch maximize is
+    /// swallowed by the fullscreen teardown).
+    restore_maximize: bool,
+    /// Right-click song menu: the card + the opening pointer position.
+    ctx_menu: Option<(SearchCard, egui::Pos2)>,
     current: Option<NowPlaying>,
     playing: bool,
     volume: f32,
@@ -222,6 +227,8 @@ impl FasTubeApp {
             lyrics: None,
             lyrics_for: None,
             fs_was_maximized: false,
+            restore_maximize: false,
+            ctx_menu: None,
             current: None,
             playing: false,
             volume,
@@ -914,6 +921,12 @@ impl eframe::App for FasTubeApp {
             }
         }
 
+        // deferred maximize restore after fullscreen exit (see leave_fullscreen)
+        if self.restore_maximize && !self.fullscreen {
+            self.restore_maximize = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        }
+
         // ONE window-wide art gradient behind everything: title row, sidebar
         // and content all read as a single surface (panels are transparent
         // and layer their own subtle darkening on top)
@@ -1015,6 +1028,11 @@ impl eframe::App for FasTubeApp {
         // settings dialog (account button): Aeri-style, left nav + panes
         if self.settings_open {
             settings_dialog(self, ui, &ctx);
+        }
+
+        // right-click song menu, above everything (incl. the panels)
+        if self.ctx_menu.is_some() {
+            draw_ctx_menu(self, ui, &ctx);
         }
 
         // egui only repaints on input; without a periodic tick the UI thread
@@ -1556,6 +1574,17 @@ fn sidebar(app: &mut FasTubeApp, ui: &mut egui::Ui) {
                         egui::FontId::proportional(13.0),
                         FG,
                     );
+                    // hover underline: the row navigates to the playlist page
+                    if resp.hovered() {
+                        let w = text_w(&ui, &title, 13.0).min(r.right() - r.left() - 60.0);
+                        ui.painter().line_segment(
+                            [
+                                egui::pos2(r.left() + 52.0, r.bottom() - 7.0),
+                                egui::pos2(r.left() + 52.0 + w, r.bottom() - 7.0),
+                            ],
+                            egui::Stroke::new(1.0, FG.gamma_multiply(0.45)),
+                        );
+                    }
                     if resp.clicked() {
                         let _ = app
                             .worker
@@ -1917,21 +1946,37 @@ fn panel_song_row(app: &mut FasTubeApp, ui: &mut egui::Ui, card: &SearchCard, no
                 play_badge(ui, r);
             }
             ui.add_space(12.0);
-            ui.vertical(|ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(&card.title)
-                            .size(13.5)
-                            .strong()
-                            .color(if now { ACCENT } else { FG }),
-                    )
-                    .truncate(),
+            let title_r = ui
+                .vertical(|ui| {
+                    let t = ui
+                        .add(
+                            egui::Label::new(
+                                egui::RichText::new(&card.title)
+                                    .size(13.5)
+                                    .strong()
+                                    .color(if now { ACCENT } else { FG }),
+                            )
+                            .truncate(),
+                        )
+                        .rect;
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(&card.subtitle).size(12.0).color(DIM))
+                            .truncate(),
+                    );
+                    t
+                })
+                .inner;
+            // same underline affordance: the queue title navigates to the album
+            if row_hover && card.album_id.is_some() {
+                let w = text_w(ui, &card.title, 13.5).min(title_r.width());
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(title_r.left(), title_r.bottom() + 1.0),
+                        egui::pos2(title_r.left() + w, title_r.bottom() + 1.0),
+                    ],
+                    egui::Stroke::new(1.0, FG.gamma_multiply(0.45)),
                 );
-                ui.add(
-                    egui::Label::new(egui::RichText::new(&card.subtitle).size(12.0).color(DIM))
-                        .truncate(),
-                );
-            });
+            }
         })
         .response;
     let resp = ui.interact(
@@ -1939,6 +1984,13 @@ fn panel_song_row(app: &mut FasTubeApp, ui: &mut egui::Ui, card: &SearchCard, no
         egui::Id::unique(("panel-row", &card.title, resp.rect.left() as i32)),
         egui::Sense::click(),
     );
+    // right-click opens the song context menu
+    if resp.secondary_clicked() {
+        let pos = resp
+            .interact_pointer_pos()
+            .unwrap_or_else(|| resp.rect.center());
+        app.ctx_menu = Some((card.clone(), pos));
+    }
     resp.clicked()
 }
 
@@ -2205,13 +2257,14 @@ fn settings_dialog(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context)
 
 // ---------- fullscreen view ----------
 
-/// Leave the fullscreen view and the OS-fullscreen window state together,
-/// restoring the maximized state from before entering.
+/// Leave the fullscreen view and the OS-fullscreen window state together;
+/// maximize is restored the NEXT frame (same-batch commands get swallowed by
+/// the fullscreen teardown on Windows).
 fn leave_fullscreen(app: &mut FasTubeApp, ctx: &egui::Context) {
     app.fullscreen = false;
     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
     if app.fs_was_maximized {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        app.restore_maximize = true;
     }
 }
 
@@ -3194,7 +3247,7 @@ fn card_widget(
     // pill behind the whole card (art + title + subtitle) on hover
     let col_rect = egui::Rect::from_min_size(ui.cursor().left_top(), egui::vec2(w, w + 58.0));
     hover_pill(ui, col_rect);
-    let resp = ui
+    let (resp, title_r) = ui
         .vertical(|ui| {
             ui.set_width(w);
             let (rect, art) = ui.allocate_exact_size(egui::vec2(w, w), egui::Sense::click());
@@ -3248,26 +3301,58 @@ fn card_widget(
             ui.add_space(4.0);
             // fixed column width keeps the grid gap even no matter how long
             // a title runs; add_sized pins the label galley to the cell
-            ui.add_sized(
-                egui::vec2(w, 18.0),
-                egui::Label::new(
-                    egui::RichText::new(&card.title)
-                        .size(13.0)
-                        .strong()
-                        .color(FG),
+            let title_r = ui
+                .add_sized(
+                    egui::vec2(w, 18.0),
+                    egui::Label::new(
+                        egui::RichText::new(&card.title)
+                            .size(13.0)
+                            .strong()
+                            .color(FG),
+                    )
+                    .truncate(),
                 )
-                .truncate(),
-            );
+                .rect;
             ui.add_sized(
                 egui::vec2(w, 16.0),
                 egui::Label::new(egui::RichText::new(&card.subtitle).size(11.5).color(DIM))
                     .truncate(),
             );
+            (ui.response(), title_r)
         })
-        .response;
-    // cover press on a playlist/mix plays it; everything else opens the page
+        .inner;
+    // title underline + click navigation: hovering a clickable card title
+    // underlines it; pressing goes to the album/artist page
+    let title_nav = ui.interact(
+        title_r,
+        egui::Id::unique(("card-title", &card.title, title_r.left() as i32)),
+        egui::Sense::click(),
+    );
+    let title_click = title_nav.clicked() && (card.album_id.is_some() || card.artist_id.is_some());
+    if title_nav.hovered() && card.album_id.is_some() {
+        let tw = text_w(ui, &card.title, 13.0).min(title_r.width());
+        ui.painter().line_segment(
+            [
+                egui::pos2(title_r.left(), title_r.bottom() + 1.0),
+                egui::pos2(title_r.left() + tw, title_r.bottom() + 1.0),
+            ],
+            egui::Stroke::new(1.0, FG.gamma_multiply(0.45)),
+        );
+    }
+    // cover press on a playlist/mix plays it; title press navigates;
+    // everything else opens the page
     if art_play {
         play_collection(app, card);
+    } else if title_click {
+        if let Some(aid) = &card.album_id {
+            let _ = app
+                .worker
+                .jobs_tx
+                .send(Job::Album(aid.clone(), String::new()));
+        } else if let Some(aid) = &card.artist_id {
+            app.last_artist = Some(aid.clone());
+            let _ = app.worker.jobs_tx.send(Job::Artist(aid.clone()));
+        }
     } else if resp.clicked() || clicked {
         open_card(app, card);
     }
@@ -3478,21 +3563,25 @@ fn song_row(
         egui::Sense::click(),
     );
     // affordance: hovering the title/artist underlines it (these zones
-    // navigate to the album/artist page, everything else plays)
+    // navigate to the album/artist page, everything else plays); the line
+    // matches the measured text width, never the whole cell
     if title_resp.hovered() && card.album_id.is_some() {
+        let w = text_w(ui, &card.title, 13.0).min(title_r.width());
         ui.painter().line_segment(
             [
                 egui::pos2(title_r.left(), title_r.bottom() + 1.0),
-                egui::pos2(title_r.right(), title_r.bottom() + 1.0),
+                egui::pos2(title_r.left() + w, title_r.bottom() + 1.0),
             ],
             egui::Stroke::new(1.0, FG.gamma_multiply(0.45)),
         );
     }
     if artist_resp.hovered() && card.artist_id.is_some() {
+        let artist_text = card.subtitle.split(" · ").next().unwrap_or_default();
+        let w = text_w(ui, artist_text, 11.5).min(artist_r.width());
         ui.painter().line_segment(
             [
                 egui::pos2(artist_r.left(), artist_r.bottom() + 1.0),
-                egui::pos2(artist_r.right(), artist_r.bottom() + 1.0),
+                egui::pos2(artist_r.left() + w, artist_r.bottom() + 1.0),
             ],
             egui::Stroke::new(1.0, DIM.gamma_multiply(0.8)),
         );
@@ -3511,19 +3600,20 @@ fn song_row(
         let _ = app.worker.jobs_tx.send(Job::Artist(aid.clone()));
         return;
     }
-    // kebab dots at the row's right edge while hovered (inside the pill)
-    if row_hover {
-        let kr = egui::Rect::from_center_size(
-            egui::pos2(row_rect.right() - 14.0, row_rect.center().y),
-            egui::vec2(20.0, 20.0),
-        );
-        for f in [-0.28f32, 0.0, 0.28] {
-            ui.painter().circle_filled(
-                egui::pos2(kr.center().x, kr.center().y + kr.height() * f),
-                1.4,
-                DIM,
-            );
-        }
+    if resp.secondary_clicked() {
+        let pos = resp
+            .interact_pointer_pos()
+            .unwrap_or_else(|| resp.rect.center());
+        app.ctx_menu = Some((card.clone(), pos));
+        return;
+    }
+    // right-click song menu (kebab dots removed)
+    if resp.secondary_clicked() {
+        let pos = resp
+            .interact_pointer_pos()
+            .unwrap_or_else(|| resp.rect.center());
+        app.ctx_menu = Some((card.clone(), pos));
+        return;
     }
     if resp.clicked() {
         if card.video_id.is_some() {
@@ -3912,10 +4002,11 @@ fn track_row(
                 egui::Sense::click(),
             );
             if title_resp.hovered() && card.album_id.is_some() {
+                let w = text_w(ui, &card.title, 13.5).min(title_r.width());
                 ui.painter().line_segment(
                     [
                         egui::pos2(title_r.left(), title_r.bottom() + 1.0),
-                        egui::pos2(title_r.right(), title_r.bottom() + 1.0),
+                        egui::pos2(title_r.left() + w, title_r.bottom() + 1.0),
                     ],
                     egui::Stroke::new(1.0, FG.gamma_multiply(0.45)),
                 );
@@ -3931,10 +4022,12 @@ fn track_row(
                 && ar.hovered()
                 && card.artist_id.is_some()
             {
+                let artist = card.subtitle.split(" · ").next().unwrap_or_default();
+                let w = text_w(ui, artist, 11.5).min(ar.rect.width());
                 ui.painter().line_segment(
                     [
                         egui::pos2(ar.rect.left(), ar.rect.bottom() + 1.0),
-                        egui::pos2(ar.rect.right(), ar.rect.bottom() + 1.0),
+                        egui::pos2(ar.rect.left() + w, ar.rect.bottom() + 1.0),
                     ],
                     egui::Stroke::new(1.0, DIM.gamma_multiply(0.8)),
                 );
@@ -3996,6 +4089,13 @@ fn track_row(
         egui::Id::unique(("track-row", &card.title, resp.rect.left() as i32)),
         egui::Sense::click(),
     );
+    if resp.secondary_clicked() {
+        let pos = resp
+            .interact_pointer_pos()
+            .unwrap_or_else(|| resp.rect.center());
+        app.ctx_menu = Some((card.clone(), pos));
+        return;
+    }
     if resp.clicked() {
         app.play_card(card, context);
     }
@@ -4649,6 +4749,171 @@ fn color_key(url: &str) -> String {
     match url.rfind('=') {
         Some(pos) if pos > 0 => url[..pos].to_owned(),
         _ => url.to_owned(),
+    }
+}
+
+/// Measured pixel width of a label at a given size (underline affordances
+/// must match the text, not the whole cell).
+fn text_w(ui: &egui::Ui, text: &str, size: f32) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            text.to_owned(),
+            egui::FontId::proportional(size),
+            egui::Color32::WHITE,
+        )
+        .rect
+        .width()
+}
+
+/// The right-click song menu (YTM-style): built per card, every action
+/// wired to a real backend.
+fn draw_ctx_menu(app: &mut FasTubeApp, ui: &mut egui::Ui, ctx: &egui::Context) {
+    #[derive(Clone, Copy)]
+    enum CtxAction {
+        Like,
+        Dislike,
+        PlayNext,
+        AddQueue,
+        Radio,
+        Album,
+        Artist,
+        CopyLink,
+        Download,
+    }
+    let Some((card, pos)) = app.ctx_menu.clone() else {
+        return;
+    };
+    let mut items: Vec<(&str, CtxAction)> = Vec::new();
+    if card.video_id.is_some() {
+        items.push(("Like song", CtxAction::Like));
+        items.push(("Dislike song", CtxAction::Dislike));
+    }
+    items.push(("Play next", CtxAction::PlayNext));
+    items.push(("Add to queue", CtxAction::AddQueue));
+    if card.video_id.is_some() || card.playlist_id.is_some() {
+        items.push(("Start radio", CtxAction::Radio));
+    }
+    if card.album_id.is_some() {
+        items.push(("Go to album", CtxAction::Album));
+    }
+    if card.artist_id.is_some() {
+        items.push(("Go to artist", CtxAction::Artist));
+    }
+    if card.video_id.is_some() {
+        items.push(("Copy link", CtxAction::CopyLink));
+        items.push(("Download", CtxAction::Download));
+    }
+    if items.is_empty() {
+        app.ctx_menu = None;
+        return;
+    }
+
+    let row_h = 30.0;
+    let w = 220.0;
+    let h = items.len() as f32 * row_h + 12.0;
+    let screen = ui.max_rect();
+    let mut origin = pos;
+    origin.x = origin
+        .x
+        .min(screen.right() - w - 8.0)
+        .max(screen.left() + 8.0);
+    origin.y = origin
+        .y
+        .min(screen.bottom() - h - 8.0)
+        .max(screen.top() + 8.0);
+    let rect = egui::Rect::from_min_size(origin, egui::vec2(w, h));
+
+    egui::Area::new(egui::Id::unique("ctx-menu"))
+        .fixed_pos(rect.left_top())
+        .order(egui::Order::Tooltip)
+        .show(ctx, |ui| {
+            ui.set_clip_rect(rect);
+            ui.set_min_size(rect.size());
+            let p = ui.painter();
+            p.rect_filled(rect, 10.0, PANEL2);
+            p.rect_stroke(
+                rect,
+                10.0,
+                egui::Stroke::new(1.0, line()),
+                egui::StrokeKind::Inside,
+            );
+            for (i, (label, action)) in items.iter().enumerate() {
+                let ir = egui::Rect::from_min_size(
+                    egui::pos2(rect.left() + 6.0, rect.top() + 6.0 + i as f32 * row_h),
+                    egui::vec2(w - 12.0, row_h - 4.0),
+                );
+                let resp = ui.interact(ir, egui::Id::unique(("ctxi", i)), egui::Sense::click());
+                if resp.hovered() {
+                    p.rect_filled(ir, 7.0, egui::Color32::from_white_alpha(20));
+                }
+                p.text(
+                    egui::pos2(ir.left() + 12.0, ir.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    *label,
+                    egui::FontId::proportional(12.5),
+                    FG,
+                );
+                if resp.clicked() {
+                    match action {
+                        CtxAction::Like => {
+                            if let Some(v) = &card.video_id {
+                                let _ = app.worker.jobs_tx.send(Job::Rate {
+                                    video: v.clone(),
+                                    dislike: false,
+                                });
+                            }
+                        }
+                        CtxAction::Dislike => {
+                            if let Some(v) = &card.video_id {
+                                let _ = app.worker.jobs_tx.send(Job::Rate {
+                                    video: v.clone(),
+                                    dislike: true,
+                                });
+                            }
+                        }
+                        CtxAction::PlayNext => {
+                            app.queue.insert(0, card.clone());
+                        }
+                        CtxAction::AddQueue => {
+                            app.queue.push(card.clone());
+                        }
+                        CtxAction::Radio => start_mix_radio(app, &card),
+                        CtxAction::Album => {
+                            if let Some(aid) = &card.album_id {
+                                let _ = app
+                                    .worker
+                                    .jobs_tx
+                                    .send(Job::Album(aid.clone(), String::new()));
+                            }
+                        }
+                        CtxAction::Artist => {
+                            if let Some(aid) = &card.artist_id {
+                                app.last_artist = Some(aid.clone());
+                                let _ = app.worker.jobs_tx.send(Job::Artist(aid.clone()));
+                            }
+                        }
+                        CtxAction::CopyLink => {
+                            if let Some(v) = &card.video_id {
+                                ctx.copy_text(format!("https://youtu.be/{v}"));
+                            }
+                        }
+                        CtxAction::Download => {
+                            let _ = app.worker.jobs_tx.send(Job::Download(card.clone()));
+                        }
+                    }
+                    app.ctx_menu = None;
+                }
+            }
+        });
+
+    // a primary click anywhere outside the menu closes it
+    if ctx.input(|i| i.pointer.primary_clicked()) {
+        let inside = ctx
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|p| rect.contains(p));
+        if !inside {
+            app.ctx_menu = None;
+        }
     }
 }
 
