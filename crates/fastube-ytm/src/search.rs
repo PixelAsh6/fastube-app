@@ -92,17 +92,65 @@ fn runs_text(column: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// Normalize a subtitle: drop the "N plays" stat runs nobody asked for and
-/// unify separators to " · " so every downstream split works.
-fn clean_sub(segments: Vec<String>) -> String {
-    segments
+/// The individual run texts of one flex column ("Playlist", " • ",
+/// "Myles Hamlyn", ...). Subtitle stats ("194K views") live on their own
+/// runs, so filtering must happen per run, not per joined column.
+fn run_texts(column: &Value) -> Vec<String> {
+    column["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"]
+        .as_array()
+        .map(|runs| {
+            runs.iter()
+                .filter_map(|r| r["text"].as_str())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Rebuild flowing subtitle text from a column's runs: drop the
+/// "N plays/views" stat runs, then split on the bullet separators and
+/// rejoin trimmed parts with " · " so every downstream split works.
+fn clean_runs(runs: Vec<String>) -> String {
+    let joined: String = runs
         .into_iter()
         .filter(|seg| {
             let low = seg.trim().to_lowercase();
             !(low.ends_with("plays") || low.ends_with("views"))
         })
+        .collect::<String>();
+    joined
+        .split(['•', '·'])
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+/// Drop a leading kind word ("Song · Kanye West" -> "Kanye West"): display
+/// and lyrics artist extraction want only the real metadata, while
+/// classification needs the kind prefix while it is still there.
+fn strip_kind(subtitle: &str) -> String {
+    let mut segs = subtitle.splitn(2, " · ");
+    let first = segs.next().unwrap_or_default().trim().to_ascii_lowercase();
+    let rest = segs.next().unwrap_or_default().trim().to_string();
+    let is_kind = matches!(
+        first.as_str(),
+        "song"
+            | "track"
+            | "video"
+            | "album"
+            | "single"
+            | "ep"
+            | "artist"
+            | "profile"
+            | "playlist"
+            | "radio"
+    );
+    if is_kind && !rest.is_empty() {
+        rest
+    } else {
+        subtitle.to_string()
+    }
 }
 
 fn card_id(item: &Value) -> (Option<String>, Option<String>, Option<String>) {
@@ -167,7 +215,7 @@ pub fn card_from_any(renderer: &Value) -> Option<SearchCard> {
         let subtitle = renderer["subtitle"]["runs"]
             .as_array()
             .map(|runs| {
-                clean_sub(
+                clean_runs(
                     runs.iter()
                         .filter_map(|r| r["text"].as_str().map(str::to_owned))
                         .collect(),
@@ -211,24 +259,23 @@ fn card_from_item(item: &Value) -> Option<SearchCard> {
         return None;
     }
     let mut duration = None;
-    let subtitle = clean_sub(
-        columns
-            .iter()
-            .skip(1)
-            .filter_map(|c| {
-                let t = runs_text(c);
-                if t.is_empty() {
-                    return None;
-                }
-                // a bare m:ss cell is the duration column
-                if let Some(d) = duration_like(&t) {
-                    duration = Some(d);
-                    return None;
-                }
-                Some(t)
-            })
-            .collect(),
-    );
+    let mut parts: Vec<String> = Vec::new();
+    for c in columns.iter().skip(1) {
+        let runs = run_texts(c);
+        if runs.is_empty() {
+            continue;
+        }
+        // a bare m:ss cell is the duration column
+        if let Some(d) = duration_like(&runs.concat()) {
+            duration = Some(d);
+            continue;
+        }
+        let s = clean_runs(runs);
+        if !s.is_empty() {
+            parts.push(s);
+        }
+    }
+    let subtitle = parts.join(" · ");
     let (video_id, browse_id, playlist_id) = card_id(item);
     let (thumbnail, aspect) = best_thumbnail(item);
     let (artist_id, album_id) = nav_artist_album(item);
@@ -290,13 +337,13 @@ fn card_from_top(item: &Value) -> Option<SearchCard> {
 }
 
 /// Which result group a card belongs to, judged by the subtitle prefix
-/// ("Song • artist", "Album • ...", "Artist • ...", "Video • ...",
-/// "Playlist • ...", "Single/EP • ..."). The current search layout puts
+/// ("Song · artist", "Album · ...", "Playlist · ..."; the legacy " • "
+/// separator still matches). The current search layout puts
 /// untitled groups and loose itemSections in the response, so shelf titles
 /// cannot be trusted; the card's own subtitle is stable.
 fn classify(subtitle: &str) -> Option<&'static str> {
     let kind = subtitle
-        .split("•")
+        .split(['•', '·'])
         .next()
         .unwrap_or("")
         .trim()
@@ -313,11 +360,17 @@ fn classify(subtitle: &str) -> Option<&'static str> {
 
 fn push_card(card: SearchCard, out: &mut SearchResult) {
     match classify(&card.subtitle) {
-        Some("songs") => out.songs.push(card),
-        Some("videos") => out.videos.push(card),
-        Some("albums") => out.albums.push(card),
-        Some("artists") => out.artists.push(card),
-        Some("playlists") => out.playlists.push(card),
+        Some(group) => {
+            let mut card = card;
+            card.subtitle = strip_kind(&card.subtitle);
+            match group {
+                "songs" => out.songs.push(card),
+                "videos" => out.videos.push(card),
+                "albums" => out.albums.push(card),
+                "artists" => out.artists.push(card),
+                _ => out.playlists.push(card),
+            }
+        }
         _ => {
             if out.top.is_none() && !card.title.is_empty() {
                 // unclassifiable first cards become the top result
