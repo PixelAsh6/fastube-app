@@ -35,8 +35,8 @@ const TOGGLE_ROW: f32 = 32.0;
 /// Draws the popover while it is open: its bottom edge on the player bar's
 /// top edge, its right edge 12 points inside the window. A press outside it
 /// closes it; Escape is handled by the shell's shortcuts. While a jam runs,
-/// `tab` says which half is shown.
-pub(crate) fn popover(ui: &mut Ui, p: &mut Pass, g: &Geometry, tab: &mut DevicesTab) {
+/// the state's tab says which half is shown.
+pub(crate) fn popover(ui: &mut Ui, p: &mut Pass, g: &Geometry) {
     let ctx = ui.ctx().clone();
     // The seek line runs along the bar's top edge, so the popover sits on it
     // and none of the page is spent on a gap.
@@ -44,7 +44,14 @@ pub(crate) fn popover(ui: &mut Ui, p: &mut Pass, g: &Geometry, tab: &mut Devices
     let room = (anchor.y - (g.window.top() + size::TITLE_H + 8.0) - 2.0 * PAD).max(120.0);
     let pal = p.cx.palette;
     let running = p.model.devices.jam.status != JamStatus::Out;
-    let height_key = if running { Some(*tab) } else { None };
+    let height_key = if running {
+        Some(p.state.devices_tab)
+    } else {
+        None
+    };
+    // The tab is UI state; it is read here, changed by a click, and written
+    // back once the popover is drawn.
+    let mut tab = p.state.devices_tab;
     // The popover is as tall as its content. When that is more than `room`,
     // it scrolls inside it. The height is known only once drawn, so this
     // frame goes by the previous one; and the scrolling case gets a fixed
@@ -79,13 +86,15 @@ pub(crate) fn popover(ui: &mut Ui, p: &mut Pass, g: &Geometry, tab: &mut Devices
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 text::scrolling(ui);
-                                body(ui, p, tab, room)
+                                body(ui, p, &mut tab, room)
                             });
                     } else {
-                        body(ui, p, tab, room);
+                        body(ui, p, &mut tab, room);
                     }
                 })
         });
+
+    p.state.devices_tab = tab;
 
     let rect = area.response.rect;
     let close = ctx.input(|i| {
@@ -96,7 +105,7 @@ pub(crate) fn popover(ui: &mut Ui, p: &mut Pass, g: &Geometry, tab: &mut Devices
     });
     // While the room's QR covers the window, a click out there belongs to
     // that view, not to this popover.
-    if close && !p.jam_qr {
+    if close && !p.state.jam_qr {
         p.actions.push(Action::CloseOverlay);
     }
 }

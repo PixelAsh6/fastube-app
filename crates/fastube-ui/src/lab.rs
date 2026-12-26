@@ -53,7 +53,10 @@ pub fn apply(model: &mut Model, state: &mut UiState, action: &Action) {
             state.devices_open = false;
             state.jam_qr = false;
             state.settings = None;
+            state.menu = None;
+            state.dialog = None;
         }
+        Action::ToggleFullscreen => state.fullscreen = !state.fullscreen,
         Action::ShowJamQr => state.jam_qr = true,
         Action::HideJamQr => state.jam_qr = false,
         Action::OpenSettings(pane) => {

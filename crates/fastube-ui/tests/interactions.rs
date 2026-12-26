@@ -323,3 +323,68 @@ fn a_click_on_a_queue_row_plays_it() {
         Some(first.as_str())
     );
 }
+
+#[test]
+fn space_the_control_arrows_d_and_f_do_what_the_bar_does() {
+    let mut app = harness(WINDOW, Lab::new());
+    let playing = model(&app).player.playing;
+    key(&mut app, egui::Key::Space);
+    assert_eq!(model(&app).player.playing, !playing);
+
+    let volume = model(&app).player.volume;
+    app.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::ArrowUp);
+    settle(&mut app, SETTLED);
+    assert!((model(&app).player.volume - (volume + 0.05)).abs() < 0.001);
+    app.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::ArrowDown);
+    settle(&mut app, SETTLED);
+    assert!((model(&app).player.volume - volume).abs() < 0.001);
+
+    // Ctrl+Right plays the next track up.
+    let next = model(&app).queue.upcoming[0].title.clone();
+    app.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::ArrowRight);
+    settle(&mut app, SETTLED);
+    assert_eq!(
+        model(&app)
+            .player
+            .current
+            .as_ref()
+            .map(|t| t.title.as_str()),
+        Some(next.as_str())
+    );
+
+    key(&mut app, egui::Key::D);
+    assert!(ui(&app).devices_open);
+    key(&mut app, egui::Key::Escape);
+    assert!(!ui(&app).devices_open);
+
+    key(&mut app, egui::Key::F);
+    assert!(ui(&app).fullscreen);
+    key(&mut app, egui::Key::Escape);
+    assert!(!ui(&app).fullscreen);
+    key(&mut app, egui::Key::F);
+    key(&mut app, egui::Key::F);
+    assert!(!ui(&app).fullscreen);
+}
+
+#[test]
+fn in_a_text_field_the_shortcut_keys_keep_their_usual_meaning() {
+    let mut app = harness(WINDOW, no_room());
+    open_popover(&mut app);
+    let name = app.get_by_label("Your name");
+    name.click();
+    settle(&mut app, SETTLED);
+
+    let playing = model(&app).player.playing;
+    app.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::ArrowLeft);
+    // A space arrives as typed text, the way the keyboard sends it. Ctrl and
+    // the left arrow had just moved the cursor back by one word, so the
+    // space lands inside the name.
+    app.get_by_label("Your name").type_text(" ");
+    key(&mut app, egui::Key::Q);
+    key(&mut app, egui::Key::F);
+    assert_eq!(model(&app).player.playing, playing);
+    assert_eq!(ui(&app).panel, Panel::None);
+    assert!(!ui(&app).fullscreen);
+    assert!(ui(&app).devices_open);
+    assert!(model(&app).devices.jam.your_name.contains(' '));
+}

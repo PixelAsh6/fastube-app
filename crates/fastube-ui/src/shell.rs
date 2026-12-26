@@ -7,7 +7,7 @@ use egui::{
     ViewportCommand,
 };
 use fastube_core::action::{Action, SettingsPane};
-use fastube_core::domain::{Cover, Lyrics};
+use fastube_core::domain::{Card, Cover, Lyrics, Track};
 use fastube_core::model::{LyricsStatus, Model};
 
 use crate::art::{Accent, ArtCache};
@@ -50,6 +50,43 @@ pub enum DevicesTab {
     Listen,
 }
 
+/// What a context menu is about.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuTarget {
+    Track(Track),
+    Card(Card),
+}
+
+/// The context menu that is open: what it is about, and the point it was
+/// asked at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Menu {
+    pub target: MenuTarget,
+    pub at: egui::Pos2,
+}
+
+/// A step that must be confirmed before it happens.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Confirm {
+    pub title: String,
+    pub body: String,
+    /// The label of the button that goes ahead.
+    pub go: &'static str,
+    /// What that button does.
+    pub action: Action,
+}
+
+/// The dialog that is open, if any.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Dialog {
+    /// Pick a playlist for these tracks. Creating one is offered in the
+    /// same dialog.
+    AddToPlaylist {
+        tracks: Vec<Track>,
+    },
+    Confirm(Box<Confirm>),
+}
+
 /// What the UI remembers between frames and the app never needs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UiState {
@@ -59,6 +96,10 @@ pub struct UiState {
     /// The jam room's QR code is shown over the whole window.
     pub jam_qr: bool,
     pub settings: Option<SettingsPane>,
+    pub menu: Option<Menu>,
+    pub dialog: Option<Dialog>,
+    /// The fullscreen view replaces the title row, the sidebar and the bar.
+    pub fullscreen: bool,
 }
 
 /// Where everything sits this frame.
@@ -96,10 +137,9 @@ pub struct Pass<'a> {
     pub art: &'a mut ArtCache,
     pub actions: &'a mut Vec<Action>,
     pub model: &'a Model,
-    pub panel: Panel,
-    pub devices_open: bool,
-    /// The room's QR is shown over the whole window this frame.
-    pub jam_qr: bool,
+    /// The UI's own state. A screen changes it straight away: something a
+    /// click opened is drawn later in the same frame.
+    pub state: &'a mut UiState,
 }
 
 /// The texture for a cover drawn `px` points wide, or its procedural
@@ -172,7 +212,7 @@ impl Shell {
         };
 
         let mut actions = std::mem::take(&mut self.actions);
-        actions.extend(shortcuts(&ctx, &self.state));
+        actions.extend(shortcuts(&ctx, &mut self.state, model));
         {
             let cx = Cx::new(prefs.theme, accent, model.perf.reduce_motion);
             let geometry = frame_geometry(&ctx, root.max_rect(), &self.state, model);
@@ -183,94 +223,110 @@ impl Shell {
                 art: &mut self.art,
                 actions: &mut actions,
                 model,
-                panel: self.state.panel,
-                devices_open: self.state.devices_open,
-                jam_qr: self.state.jam_qr,
+                state: &mut self.state,
             };
-            background(root, &pass, &geometry);
+            if pass.state.fullscreen {
+                // The fullscreen view is a frame of its own: no title row,
+                // no sidebar and no player bar.
+                crate::fullscreen::draw(root, &mut pass, &geometry);
+            } else {
+                background(root, &pass, &geometry);
 
-            egui::Panel::top("title-row")
-                .exact_size(size::TITLE_H)
-                .frame(Frame::NONE)
-                .show(root, |ui| {
-                    crate::chrome::title_row(ui, &mut pass, &geometry)
-                });
-
-            if geometry.bar_h > 0.0 {
-                egui::Panel::bottom("player-bar")
-                    .exact_size(geometry.bar_h)
+                egui::Panel::top("title-row")
+                    .exact_size(size::TITLE_H)
                     .frame(Frame::NONE)
                     .show(root, |ui| {
-                        crate::chrome::player_bar(ui, &mut pass, &geometry)
+                        crate::chrome::title_row(ui, &mut pass, &geometry)
                     });
-            }
 
-            egui::Panel::left("sidebar")
-                .exact_size(geometry.sidebar)
-                .frame(Frame::NONE)
-                .show(root, |ui| crate::chrome::sidebar(ui, &mut pass, &geometry));
-
-            if geometry.panel > 0.5 {
-                // The content is laid out at its final width and only clipped
-                // by the panel as it grows: it never reflows.
-                let full = Rect::from_min_max(
-                    egui::pos2(
-                        geometry.window.right() - geometry.panel_target,
-                        geometry.window.top() + size::TITLE_H,
-                    ),
-                    egui::pos2(
-                        geometry.window.right(),
-                        geometry.window.bottom() - geometry.bar_h,
-                    ),
-                );
-                let floats = geometry.panel_floats;
-                if floats {
-                    // Over the page, under the title row: the page keeps
-                    // its whole width underneath.
-                    egui::Area::new(Id::unique("right-panel"))
-                        .order(egui::Order::Middle)
-                        .fixed_pos(full.min)
-                        .show(&ctx, |ui| {
-                            ui.set_width(full.width());
-                            ui.set_height(full.height());
-                            ui.painter().add(
-                                egui::Frame::NONE
-                                    .fill(pass.cx.palette.zone_fill())
-                                    .corner_radius(0)
-                                    .shadow(egui::epaint::Shadow {
-                                        offset: [-6, 0],
-                                        blur: 20,
-                                        spread: 0,
-                                        color: Color32::from_black_alpha(90),
-                                    })
-                                    .paint(full),
-                            );
-                            ui.scope_builder(
-                                UiBuilder::new().id_salt("panel-content").max_rect(full),
-                                |ui| right_panel(ui, &mut pass, floats),
-                            );
-                        });
-                } else {
-                    egui::Panel::right("right-panel")
-                        .exact_size(geometry.panel)
+                if geometry.bar_h > 0.0 {
+                    egui::Panel::bottom("player-bar")
+                        .exact_size(geometry.bar_h)
                         .frame(Frame::NONE)
                         .show(root, |ui| {
-                            ui.scope_builder(
-                                UiBuilder::new().id_salt("panel-content").max_rect(full),
-                                |ui| right_panel(ui, &mut pass, floats),
-                            );
+                            crate::chrome::player_bar(ui, &mut pass, &geometry)
                         });
+                }
+
+                egui::Panel::left("sidebar")
+                    .exact_size(geometry.sidebar)
+                    .frame(Frame::NONE)
+                    .show(root, |ui| crate::chrome::sidebar(ui, &mut pass, &geometry));
+
+                if geometry.panel > 0.5 {
+                    // The content is laid out at its final width and only clipped
+                    // by the panel as it grows: it never reflows.
+                    let full = Rect::from_min_max(
+                        egui::pos2(
+                            geometry.window.right() - geometry.panel_target,
+                            geometry.window.top() + size::TITLE_H,
+                        ),
+                        egui::pos2(
+                            geometry.window.right(),
+                            geometry.window.bottom() - geometry.bar_h,
+                        ),
+                    );
+                    let floats = geometry.panel_floats;
+                    if floats {
+                        // Over the page, under the title row: the page keeps
+                        // its whole width underneath.
+                        egui::Area::new(Id::unique("right-panel"))
+                            .order(egui::Order::Middle)
+                            .fixed_pos(full.min)
+                            .show(&ctx, |ui| {
+                                ui.set_width(full.width());
+                                ui.set_height(full.height());
+                                ui.painter().add(
+                                    egui::Frame::NONE
+                                        .fill(pass.cx.palette.zone_fill())
+                                        .corner_radius(0)
+                                        .shadow(egui::epaint::Shadow {
+                                            offset: [-6, 0],
+                                            blur: 20,
+                                            spread: 0,
+                                            color: Color32::from_black_alpha(90),
+                                        })
+                                        .paint(full),
+                                );
+                                ui.scope_builder(
+                                    UiBuilder::new().id_salt("panel-content").max_rect(full),
+                                    |ui| right_panel(ui, &mut pass, floats),
+                                );
+                            });
+                    } else {
+                        egui::Panel::right("right-panel")
+                            .exact_size(geometry.panel)
+                            .frame(Frame::NONE)
+                            .show(root, |ui| {
+                                ui.scope_builder(
+                                    UiBuilder::new().id_salt("panel-content").max_rect(full),
+                                    |ui| right_panel(ui, &mut pass, floats),
+                                );
+                            });
+                    }
+                }
+
+                CentralPanel::no_frame().show(root, |ui| content(ui, &mut pass, &geometry));
+
+                if pass.state.devices_open {
+                    crate::devices::popover(root, &mut pass, &geometry);
+                }
+                if pass.state.jam_qr {
+                    crate::devices::jam_qr(root, &mut pass, &geometry);
                 }
             }
 
-            CentralPanel::no_frame().show(root, |ui| content(ui, &mut pass, &geometry));
-
-            if self.state.devices_open {
-                crate::devices::popover(root, &mut pass, &geometry, &mut self.state.devices_tab);
+            // Over everything else, innermost last.
+            if pass.state.menu.is_some() {
+                crate::menus::draw(root, &mut pass, &geometry);
             }
-            if self.state.jam_qr {
-                crate::devices::jam_qr(root, &mut pass, &geometry);
+            if pass.state.dialog.is_some() {
+                crate::dialogs::draw(root, &mut pass, &geometry);
             }
+            if pass.state.settings.is_some() {
+                crate::settings::draw(root, &mut pass, &geometry);
+            }
+            crate::toasts::draw(root, &mut pass, &geometry);
 
             resize_borders(root, geometry.window);
             if self.accent.animating() || geometry.moving() {
@@ -281,19 +337,36 @@ impl Shell {
     }
 }
 
-/// Keys that work anywhere, as long as no text field has the cursor: Q and L
-/// switch the right panel (the other key swaps panels), Escape closes what is
-/// open, innermost first.
-fn shortcuts(ctx: &egui::Context, state: &UiState) -> Vec<Action> {
+/// Keys that work anywhere, as long as no text field has the cursor. Space
+/// plays and pauses. Ctrl with the left and right arrows goes to the
+/// previous or the next track; Ctrl with the up and down arrows steps the
+/// volume. Q and L switch the right panel (the other key swaps panels), D
+/// opens the devices popover and F the fullscreen view. Escape closes what
+/// is open, innermost first.
+fn shortcuts(ctx: &egui::Context, state: &mut UiState, model: &Model) -> Vec<Action> {
     let mut out = Vec::new();
     if ctx.memory(|memory| memory.focused().is_some()) {
         return out;
     }
     let pressed = |key: egui::Key| ctx.input(|i| i.key_pressed(key));
-    if state.jam_qr {
-        if pressed(egui::Key::Escape) {
+    if pressed(egui::Key::Escape) {
+        if state.menu.is_some() {
+            state.menu = None;
+        } else if state.dialog.is_some() {
+            state.dialog = None;
+        } else if state.fullscreen {
+            state.fullscreen = false;
+        } else if state.jam_qr {
             out.push(Action::HideJamQr);
+        } else if state.devices_open || state.settings.is_some() {
+            out.push(Action::CloseOverlay);
+        } else if state.panel != Panel::None {
+            out.push(Action::ClosePanel);
         }
+        return out;
+    }
+    // The QR view, a settings sheet and a dialog keep the other keys out.
+    if state.jam_qr || state.settings.is_some() || state.dialog.is_some() {
         return out;
     }
     if pressed(egui::Key::Q) {
@@ -302,11 +375,29 @@ fn shortcuts(ctx: &egui::Context, state: &UiState) -> Vec<Action> {
     if pressed(egui::Key::L) {
         out.push(Action::ToggleLyrics);
     }
-    if pressed(egui::Key::Escape) {
-        if state.devices_open || state.settings.is_some() {
-            out.push(Action::CloseOverlay);
-        } else if state.panel != Panel::None {
-            out.push(Action::ClosePanel);
+    if pressed(egui::Key::D) {
+        out.push(Action::ToggleDevices);
+    }
+    if pressed(egui::Key::F) {
+        out.push(Action::ToggleFullscreen);
+    }
+    if pressed(egui::Key::Space) {
+        out.push(Action::TogglePlay);
+    }
+    if ctx.input(|i| i.modifiers.ctrl) {
+        const STEP: f32 = 0.05;
+        let volume = model.player.volume;
+        if pressed(egui::Key::ArrowLeft) {
+            out.push(Action::Previous);
+        }
+        if pressed(egui::Key::ArrowRight) {
+            out.push(Action::Next);
+        }
+        if pressed(egui::Key::ArrowUp) {
+            out.push(Action::SetVolume((volume + STEP).min(1.0)));
+        }
+        if pressed(egui::Key::ArrowDown) {
+            out.push(Action::SetVolume((volume - STEP).max(0.0)));
         }
     }
     out
@@ -435,7 +526,7 @@ fn background(root: &Ui, pass: &Pass, geometry: &Geometry) {
 /// final width. A panel that floats over the page has no room in the title
 /// row for its heading, so it writes the heading inside itself.
 fn right_panel(ui: &mut Ui, p: &mut Pass, floats: bool) {
-    match p.panel {
+    match p.state.panel {
         Panel::Queue => queue_panel(ui, p, floats),
         Panel::Lyrics => lyrics_panel(ui, p, floats),
         Panel::None => {}

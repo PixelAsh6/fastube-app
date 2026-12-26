@@ -133,7 +133,7 @@ impl eframe::App for LabApp {
             self.controls_open = !self.controls_open;
         }
 
-        let actions = self.shell.draw(ui, &self.model, &mut pages::home);
+        let actions = self.shell.draw(ui, &self.model, &mut pages::current);
         if !actions.is_empty() {
             for action in &actions {
                 lab::apply(&mut self.model, &mut self.shell.state, action);

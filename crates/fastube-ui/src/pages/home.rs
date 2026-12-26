@@ -1,4 +1,4 @@
-//! Pages. Each one draws into the content area, from the model.
+//! Home: the shelves in server order.
 
 use egui::{Rect, ScrollArea, Ui, UiBuilder};
 use fastube_core::action::Action;
@@ -37,7 +37,7 @@ pub fn home(ui: &mut Ui, p: &mut Pass, _g: &Geometry) {
 }
 
 /// The page a card's text opens, if it opens one.
-fn card_page(card: &Card) -> Option<Page> {
+pub(super) fn card_page(card: &Card) -> Option<Page> {
     match card.kind {
         CardKind::Artist => Some(Page::Artist {
             id: card.id.clone(),
@@ -49,7 +49,7 @@ fn card_page(card: &Card) -> Option<Page> {
     }
 }
 
-fn item_page(item: &MediaItem) -> Option<Page> {
+pub(super) fn item_page(item: &MediaItem) -> Option<Page> {
     match item {
         MediaItem::Card(card) => card_page(card),
         MediaItem::Track(track) => {
@@ -60,7 +60,7 @@ fn item_page(item: &MediaItem) -> Option<Page> {
 }
 
 /// One grid card, cover on top of two title lines and a subtitle.
-fn grid_card(
+pub(super) fn grid_card(
     ui: &mut Ui,
     ctx: &egui::Context,
     art: &mut ArtCache,
@@ -95,7 +95,7 @@ fn grid_card(
 }
 
 /// One shelf: heading with its arrows, then cards, chips or song rows.
-fn shelf(ui: &mut Ui, p: &mut Pass, left: f32, width: f32, index: usize) {
+pub(super) fn shelf(ui: &mut Ui, p: &mut Pass, left: f32, width: f32, index: usize) {
     let cx = p.cx;
     let pal = cx.palette;
     let Some(shelf) = p.model.home.data().and_then(|shelves| shelves.get(index)) else {

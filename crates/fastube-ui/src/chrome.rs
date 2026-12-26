@@ -353,7 +353,7 @@ pub(crate) fn title_row(ui: &mut Ui, p: &mut Pass, g: &Geometry) {
     // clear of that too. A panel that floats over the page is not in this
     // row at all: it writes its heading inside itself.
     let panel_left = g.window.right() - g.panel_target - 16.0;
-    if let Some(heading) = p.panel.heading()
+    if let Some(heading) = p.state.panel.heading()
         && !g.panel_floats
     {
         let heading_rect = Rect::from_min_size(
@@ -855,7 +855,7 @@ pub(crate) fn player_bar(ui: &mut Ui, p: &mut Pass, g: &Geometry) {
             cx,
             side(x, 36.0),
             widgets::Face::new("queue", Icon::ListMusic, 18.0, "Queue"),
-            Some(p.panel == Panel::Queue),
+            Some(p.state.panel == Panel::Queue),
         );
         if clicked {
             p.actions.push(Action::ToggleQueue);
@@ -868,7 +868,7 @@ pub(crate) fn player_bar(ui: &mut Ui, p: &mut Pass, g: &Geometry) {
             cx,
             side(x, 36.0),
             widgets::Face::new("lyrics", Icon::MicVocal, 18.0, "Lyrics"),
-            Some(p.panel == Panel::Lyrics),
+            Some(p.state.panel == Panel::Lyrics),
         );
         if clicked {
             p.actions.push(Action::ToggleLyrics);
@@ -880,7 +880,7 @@ pub(crate) fn player_bar(ui: &mut Ui, p: &mut Pass, g: &Geometry) {
         cx,
         side(x, 36.0),
         widgets::Face::new("devices", Icon::Speaker, 18.0, "Devices"),
-        Some(p.devices_open),
+        Some(p.state.devices_open),
     );
     if devices {
         p.actions.push(Action::ToggleDevices);

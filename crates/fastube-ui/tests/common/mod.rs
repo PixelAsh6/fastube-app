@@ -13,7 +13,7 @@ use egui_kittest::{Harness, SnapshotError, SnapshotOptions};
 use fastube_core::action::Action;
 use fastube_core::model::{Model, sample_model};
 use fastube_ui::lab;
-use fastube_ui::shell::{Geometry, Pass, Shell, UiState};
+use fastube_ui::shell::{Shell, UiState};
 use fastube_ui::text;
 use fastube_ui::theme;
 
@@ -25,9 +25,6 @@ pub const SIZES: [(&str, Vec2); 4] = [
     ("1920x1080", Vec2::new(1920.0, 1080.0)),
 ];
 
-/// What fills the content area.
-pub type Page = fn(&mut egui::Ui, &mut Pass<'_>, &Geometry);
-
 /// Frames per second of virtual time the harness steps in.
 const FPS: f32 = 60.0;
 
@@ -37,7 +34,6 @@ pub struct Lab {
     pub shell: Shell,
     pub model: Model,
     pub actions: Vec<Action>,
-    page: Page,
 }
 
 impl Lab {
@@ -53,14 +49,7 @@ impl Lab {
             shell,
             model,
             actions: Vec::new(),
-            page: fastube_ui::pages::home,
         }
-    }
-
-    /// Shows another page in the content area.
-    pub fn on_page(mut self, page: Page) -> Self {
-        self.page = page;
-        self
     }
 
     pub fn state(&self) -> &UiState {
@@ -79,12 +68,10 @@ fn frame(ui: &mut egui::Ui, lab: &mut Lab) {
     // corner to corner, so the shell draws into a child that does.
     let screen = ui.ctx().input(|i| i.viewport_rect());
     let mut window = ui.new_child(UiBuilder::new().id_salt("app").max_rect(screen));
-    let page = lab.page;
+    // The page follows the navigation, as in the app.
     let actions = lab
         .shell
-        .draw(&mut window, &lab.model, &mut |ui, pass, geometry| {
-            page(ui, pass, geometry);
-        });
+        .draw(&mut window, &lab.model, &mut fastube_ui::pages::current);
     window.advance_cursor_after_rect(screen);
     // The lab's stand-in for the app carries each action out at once.
     for action in &actions {

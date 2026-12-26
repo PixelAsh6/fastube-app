@@ -16,17 +16,27 @@
 //! - [`chrome`]: the title row, the sidebar and the player bar.
 //! - [`devices`]: the devices popover: outputs, Connect, listening together.
 //! - [`pages`]: what goes in the content area.
+//! - [`menus`]: the context menus of a song and of a card.
+//! - [`dialogs`]: the add-to-playlist picker and confirmations.
+//! - [`settings`]: the settings sheet and its panes.
+//! - [`toasts`]: the one-line results above the player bar.
+//! - [`fullscreen`]: the fullscreen view.
 //! - [`lab`]: applies actions to the sample model, for the design lab and tests.
 
 pub mod art;
 pub mod chrome;
 pub mod devices;
+pub mod dialogs;
+pub mod fullscreen;
 pub mod icons;
 pub mod lab;
 pub mod layout;
+pub mod menus;
 pub mod motion;
 pub mod pages;
+pub mod settings;
 pub mod shell;
 pub mod text;
 pub mod theme;
+pub mod toasts;
 pub mod widgets;
