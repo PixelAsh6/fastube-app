@@ -350,9 +350,12 @@ pub(crate) fn title_row(ui: &mut Ui, p: &mut Pass, g: &Geometry) {
     let notch_w = NOTCH_W;
     let notch_right = row.right();
     // An open panel writes its heading at its left edge, so the pill keeps
-    // clear of that too.
+    // clear of that too. A panel that floats over the page is not in this
+    // row at all: it writes its heading inside itself.
     let panel_left = g.window.right() - g.panel_target - 16.0;
-    if let Some(heading) = p.panel.heading() {
+    if let Some(heading) = p.panel.heading()
+        && !g.panel_floats
+    {
         let heading_rect = Rect::from_min_size(
             egui::pos2(g.window.right() - g.panel_target + 16.0, row.top()),
             egui::vec2(200.0, row.height()),
@@ -361,7 +364,11 @@ pub(crate) fn title_row(ui: &mut Ui, p: &mut Pass, g: &Geometry) {
     }
     let search_right = (x + size::SEARCH_MAX_W)
         .min(notch_right - notch_w - 16.0)
-        .min(panel_left);
+        .min(if g.panel_floats {
+            f32::INFINITY
+        } else {
+            panel_left
+        });
     let search = Rect::from_min_size(
         egui::pos2(x, row.center().y - size::SEARCH_H / 2.0),
         egui::vec2((search_right - x).max(80.0), size::SEARCH_H),
@@ -610,6 +617,7 @@ fn sidebar_body(ui: &mut Ui, p: &mut Pass, expanded: bool) {
                 .id_salt("sidebar-scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    text::scrolling(ui);
                     let mut y = ui.max_rect().top();
                     if expanded {
                         text::line_in(

@@ -41,11 +41,21 @@ impl Panel {
     }
 }
 
+/// Which half of the devices popover is shown while a jam is running or
+/// being joined. With no jam the popover has one continuous column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DevicesTab {
+    #[default]
+    Devices,
+    Listen,
+}
+
 /// What the UI remembers between frames and the app never needs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UiState {
     pub panel: Panel,
     pub devices_open: bool,
+    pub devices_tab: DevicesTab,
     /// The jam room's QR code is shown over the whole window.
     pub jam_qr: bool,
     pub settings: Option<SettingsPane>,
@@ -61,6 +71,9 @@ pub struct Geometry {
     /// Right panel width as drawn (it animates toward `panel_target`).
     pub panel: f32,
     pub panel_target: f32,
+    /// The window is too narrow for the panel to sit beside the page, so it
+    /// floats over the page's right side instead.
+    pub panel_floats: bool,
     pub bar_h: f32,
     /// The content area between the chrome.
     pub content: Rect,
@@ -85,6 +98,8 @@ pub struct Pass<'a> {
     pub model: &'a Model,
     pub panel: Panel,
     pub devices_open: bool,
+    /// The room's QR is shown over the whole window this frame.
+    pub jam_qr: bool,
 }
 
 /// The texture for a cover drawn `px` points wide, or its procedural
@@ -170,6 +185,7 @@ impl Shell {
                 model,
                 panel: self.state.panel,
                 devices_open: self.state.devices_open,
+                jam_qr: self.state.jam_qr,
             };
             background(root, &pass, &geometry);
 
@@ -195,30 +211,62 @@ impl Shell {
                 .show(root, |ui| crate::chrome::sidebar(ui, &mut pass, &geometry));
 
             if geometry.panel > 0.5 {
-                egui::Panel::right("right-panel")
-                    .exact_size(geometry.panel)
-                    .frame(Frame::NONE)
-                    .show(root, |ui| {
-                        // The content is laid out at its final width and only
-                        // clipped by the panel as it grows: it never reflows.
-                        let full = Rect::from_min_max(
-                            egui::pos2(
-                                geometry.window.right() - geometry.panel_target,
-                                ui.max_rect().top(),
-                            ),
-                            egui::pos2(geometry.window.right(), ui.max_rect().bottom()),
-                        );
-                        ui.scope_builder(
-                            UiBuilder::new().id_salt("panel-content").max_rect(full),
-                            |ui| right_panel(ui, &mut pass),
-                        )
-                    });
+                // The content is laid out at its final width and only clipped
+                // by the panel as it grows: it never reflows.
+                let full = Rect::from_min_max(
+                    egui::pos2(
+                        geometry.window.right() - geometry.panel_target,
+                        geometry.window.top() + size::TITLE_H,
+                    ),
+                    egui::pos2(
+                        geometry.window.right(),
+                        geometry.window.bottom() - geometry.bar_h,
+                    ),
+                );
+                let floats = geometry.panel_floats;
+                if floats {
+                    // Over the page, under the title row: the page keeps
+                    // its whole width underneath.
+                    egui::Area::new(Id::unique("right-panel"))
+                        .order(egui::Order::Middle)
+                        .fixed_pos(full.min)
+                        .show(&ctx, |ui| {
+                            ui.set_width(full.width());
+                            ui.set_height(full.height());
+                            ui.painter().add(
+                                egui::Frame::NONE
+                                    .fill(pass.cx.palette.zone_fill())
+                                    .corner_radius(0)
+                                    .shadow(egui::epaint::Shadow {
+                                        offset: [-6, 0],
+                                        blur: 20,
+                                        spread: 0,
+                                        color: Color32::from_black_alpha(90),
+                                    })
+                                    .paint(full),
+                            );
+                            ui.scope_builder(
+                                UiBuilder::new().id_salt("panel-content").max_rect(full),
+                                |ui| right_panel(ui, &mut pass, floats),
+                            );
+                        });
+                } else {
+                    egui::Panel::right("right-panel")
+                        .exact_size(geometry.panel)
+                        .frame(Frame::NONE)
+                        .show(root, |ui| {
+                            ui.scope_builder(
+                                UiBuilder::new().id_salt("panel-content").max_rect(full),
+                                |ui| right_panel(ui, &mut pass, floats),
+                            );
+                        });
+                }
             }
 
             CentralPanel::no_frame().show(root, |ui| content(ui, &mut pass, &geometry));
 
             if self.state.devices_open {
-                crate::devices::popover(root, &mut pass, &geometry);
+                crate::devices::popover(root, &mut pass, &geometry, &mut self.state.devices_tab);
             }
             if self.state.jam_qr {
                 crate::devices::jam_qr(root, &mut pass, &geometry);
@@ -276,9 +324,20 @@ fn frame_geometry(ctx: &egui::Context, window: Rect, state: &UiState, model: &Mo
         motion::smoothstep,
         reduce,
     );
+    let floats = layout::panel_floats(window.width());
+    // Beside the page, a panel never leaves the page less than 420 points;
+    // floating, it only has to stay narrower than the page.
+    let (min, max) = if floats {
+        (size::QUEUE_MIN, size::QUEUE_MAX)
+    } else {
+        (
+            size::QUEUE_MIN,
+            (window.width() - sidebar_target - 420.0).clamp(size::QUEUE_MIN, size::QUEUE_MAX),
+        )
+    };
     let panel_target = match state.panel {
         Panel::None => 0.0,
-        _ => prefs.queue_width.clamp(size::QUEUE_MIN, size::QUEUE_MAX),
+        _ => prefs.queue_width.clamp(min, max),
     };
     let panel = motion::value(
         ctx,
@@ -296,7 +355,10 @@ fn frame_geometry(ctx: &egui::Context, window: Rect, state: &UiState, model: &Mo
 
     let content = Rect::from_min_max(
         egui::pos2(window.left() + sidebar, window.top() + size::TITLE_H),
-        egui::pos2(window.right() - panel, window.bottom() - bar_h),
+        egui::pos2(
+            window.right() - if floats { 0.0 } else { panel },
+            window.bottom() - bar_h,
+        ),
     );
     Geometry {
         window,
@@ -304,6 +366,7 @@ fn frame_geometry(ctx: &egui::Context, window: Rect, state: &UiState, model: &Mo
         sidebar_target,
         panel,
         panel_target,
+        panel_floats: floats,
         bar_h,
         content,
     }
@@ -350,10 +413,16 @@ fn background(root: &Ui, pass: &Pass, geometry: &Geometry) {
         0,
         pal.zone(),
     );
+    // A floating panel has no block in the title row: it starts under it.
+    let panel_top = if geometry.panel_floats {
+        geometry.window.top() + size::TITLE_H
+    } else {
+        zones_top
+    };
     if geometry.panel > 0.5 {
         root.painter().rect_filled(
             Rect::from_min_max(
-                egui::pos2(geometry.window.right() - geometry.panel, zones_top),
+                egui::pos2(geometry.window.right() - geometry.panel, panel_top),
                 egui::pos2(geometry.window.right(), above_bar.bottom()),
             ),
             0,
@@ -363,25 +432,51 @@ fn background(root: &Ui, pass: &Pass, geometry: &Geometry) {
 }
 
 /// The queue or lyrics panel. Drawn inside a child laid out at the panel's
-/// final width.
-fn right_panel(ui: &mut Ui, p: &mut Pass) {
+/// final width. A panel that floats over the page has no room in the title
+/// row for its heading, so it writes the heading inside itself.
+fn right_panel(ui: &mut Ui, p: &mut Pass, floats: bool) {
     match p.panel {
-        Panel::Queue => queue_panel(ui, p),
-        Panel::Lyrics => lyrics_panel(ui, p),
+        Panel::Queue => queue_panel(ui, p, floats),
+        Panel::Lyrics => lyrics_panel(ui, p, floats),
         Panel::None => {}
     }
 }
 
+/// The heading a floating panel writes at its own top edge. Returns the
+/// height it takes.
+fn panel_heading(ui: &Ui, cx: &Cx, area: Rect, label: &str) -> f32 {
+    const HEADER_H: f32 = 52.0;
+    text::line_in(
+        ui,
+        Role::NavSelected,
+        label,
+        cx.palette.text,
+        Rect::from_min_size(
+            egui::pos2(area.left() + 16.0, area.top()),
+            egui::vec2(area.width() - 140.0, HEADER_H),
+        ),
+    );
+    HEADER_H
+}
+
 /// Up next, as one continuous list: the current track, then the queue.
-fn queue_panel(ui: &mut Ui, p: &mut Pass) {
+fn queue_panel(ui: &mut Ui, p: &mut Pass, floats: bool) {
     let cx = p.cx;
     let pal = cx.palette;
     let area = ui.max_rect();
     let width = area.width() - 4.0;
     let has_rows = p.model.player.current.is_some() || !p.model.queue.upcoming.is_empty();
 
+    let header = if floats {
+        panel_heading(ui, &cx, area, "Queue")
+    } else {
+        0.0
+    };
     let clear = Rect::from_min_size(
-        egui::pos2(area.right() - 12.0 - 60.0, area.top() + 10.0),
+        egui::pos2(
+            area.right() - 12.0 - 60.0,
+            area.top() + (header - 36.0).max(10.0),
+        ),
         egui::vec2(60.0, 36.0),
     );
     let response = ui
@@ -417,16 +512,17 @@ fn queue_panel(ui: &mut Ui, p: &mut Pass) {
                 .id_salt("queue-scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    text::scrolling(ui);
                     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                     if !has_rows {
-                        let top = ui.max_rect().top();
+                        let (left, top) = (ui.max_rect().left() + 28.0, ui.max_rect().top());
                         text::line_in(
                             ui,
                             Role::Body,
                             "Nothing up next",
                             pal.dim,
                             Rect::from_min_size(
-                                egui::pos2(28.0, top + 24.0),
+                                egui::pos2(left, top + 24.0),
                                 egui::vec2(width - 44.0, 24.0),
                             ),
                         );
@@ -436,7 +532,7 @@ fn queue_panel(ui: &mut Ui, p: &mut Pass) {
                             "Play a song or a playlist to fill it.",
                             pal.faint,
                             Rect::from_min_size(
-                                egui::pos2(28.0, top + 52.0),
+                                egui::pos2(left, top + 52.0),
                                 egui::vec2(width - 44.0, 20.0),
                             ),
                         );
@@ -502,9 +598,15 @@ fn queue_panel(ui: &mut Ui, p: &mut Pass) {
 
 /// Lyrics, left-aligned: the active line larger and bright, the others
 /// fading with distance. Click-to-seek and the sweep arrive in milestone M4.
-fn lyrics_panel(ui: &mut Ui, p: &mut Pass) {
+fn lyrics_panel(ui: &mut Ui, p: &mut Pass, floats: bool) {
     let cx = p.cx;
     let pal = cx.palette;
+    let header = if floats {
+        panel_heading(ui, &cx, ui.max_rect(), "Lyrics")
+    } else {
+        0.0
+    };
+    ui.add_space(header);
     let width = ui.max_rect().width();
     let state = &p.model.lyrics;
     let position = p.model.player.position.saturating_add(state.offset);
@@ -513,7 +615,9 @@ fn lyrics_panel(ui: &mut Ui, p: &mut Pass) {
         .id_salt("lyrics-scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            text::scrolling(ui);
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            let left = ui.max_rect().left() + 24.0;
             let mut y = ui.max_rect().top() + 24.0;
             match state.lyrics.as_ref() {
                 Some(Lyrics::Synced(lines)) => {
@@ -530,7 +634,7 @@ fn lyrics_panel(ui: &mut Ui, p: &mut Pass) {
                             role,
                             &line.text,
                             color,
-                            egui::pos2(24.0, y),
+                            egui::pos2(left, y),
                             column,
                             3,
                         );
@@ -544,7 +648,7 @@ fn lyrics_panel(ui: &mut Ui, p: &mut Pass) {
                             Role::LyricsBase,
                             line,
                             pal.dim,
-                            egui::pos2(24.0, y),
+                            egui::pos2(left, y),
                             column,
                             3,
                         );
@@ -560,7 +664,7 @@ fn lyrics_panel(ui: &mut Ui, p: &mut Pass) {
                             Role::Body,
                             "No lyrics found",
                             pal.dim,
-                            egui::pos2(24.0, y),
+                            egui::pos2(left, y),
                             column,
                         );
                     }

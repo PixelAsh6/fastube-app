@@ -140,12 +140,21 @@ impl Palette {
     /// Black at 15% over the shared background: the sidebar, queue and
     /// lyrics zones. Light mode gets a lighter wash.
     pub fn zone(&self) -> Color32 {
-        let alpha = if self.glass_base == Color32::WHITE {
+        self.zone_wash.gamma_multiply(self.zone_alpha())
+    }
+
+    /// The same wash over the plain background colour, solid: for a zone
+    /// that floats over the page instead of lying beside it.
+    pub fn zone_fill(&self) -> Color32 {
+        mix(self.bg, self.zone_wash, self.zone_alpha())
+    }
+
+    fn zone_alpha(&self) -> f32 {
+        if self.glass_base == Color32::WHITE {
             0.15
         } else {
             0.035
-        };
-        self.zone_wash.gamma_multiply(alpha)
+        }
     }
 
     pub fn divider(&self) -> Color32 {
@@ -300,11 +309,20 @@ pub fn font_definitions() -> FontDefinitions {
         .get_mut(&FontFamily::Proportional)
         .expect("egui always defines the proportional family")
         .insert(0, INTER.to_owned());
-    for name in [INTER_MEDIUM, INTER_SEMIBOLD, INTER_BOLD, ICONS] {
-        fonts
-            .families
-            .insert(FontFamily::Name(name.into()), vec![name.to_owned()]);
+    // Each weight answers to its own name, so text asking for it never
+    // drops through to whatever the system has. A bolder weight falls back
+    // to the regular one, never to another font.
+    for name in [INTER, INTER_MEDIUM, INTER_SEMIBOLD, INTER_BOLD] {
+        let mut chain = vec![name.to_owned()];
+        if name != INTER {
+            chain.push(INTER.to_owned());
+        }
+        fonts.families.insert(FontFamily::Name(name.into()), chain);
     }
+    // An icon that is missing must show as missing, not as a letter.
+    fonts
+        .families
+        .insert(FontFamily::Name(ICONS.into()), vec![ICONS.to_owned()]);
     fonts
 }
 

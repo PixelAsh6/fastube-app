@@ -8,6 +8,9 @@ publish = false
 
 [dependencies]
 egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
+# The jam room's join link as a QR code. No features: only the encoder is
+# used and the code is drawn as shapes.
+fast_qr = { version = "0.15", default-features = false }
 fastube-core = { path = "../fastube-core" }
 
 [dev-dependencies]
@@ -17,4 +20,9 @@ eframe = { version = "0.38", default-features = false, features = [
     "clipboard",
     "links",
     "system_fonts",
+] }
+# Renders the screens off screen for the layout and snapshot tests.
+egui_kittest = { version = "0.38", default-features = false, features = [
+    "snapshot",
+    "wgpu",
 ] }

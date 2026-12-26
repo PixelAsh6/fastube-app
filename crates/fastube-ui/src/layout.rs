@@ -31,6 +31,8 @@ pub mod size {
     /// A queue row: a cover, and two lines of text.
     pub const ROW_DENSE: f32 = 56.0;
     pub const THUMB_DENSE: f32 = 40.0;
+    /// A page row narrower than this has no album column.
+    pub const ROW_ALBUM_MIN: f32 = 620.0;
     pub const PILL_H: f32 = 38.0;
     pub const CHIP_H: f32 = 34.0;
     pub const SEARCH_H: f32 = 42.0;
@@ -91,6 +93,13 @@ pub fn sidebar_width(expanded: bool, preference: f32) -> f32 {
     } else {
         size::RAIL
     }
+}
+
+/// Below `QUEUE_FLOATS_BELOW` a right panel would leave the page too narrow
+/// to lay out, so it floats over the page's right side instead of taking
+/// room from it.
+pub fn panel_floats(window_width: f32) -> bool {
+    window_width < size::QUEUE_FLOATS_BELOW
 }
 
 /// Which player bar controls fit at a window `width`. Controls fold in this

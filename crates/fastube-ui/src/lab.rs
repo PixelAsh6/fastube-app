@@ -12,7 +12,7 @@ use fastube_core::model::{
 };
 use fastube_core::queue::Repeat;
 
-use crate::shell::{Panel, UiState};
+use crate::shell::{DevicesTab, Panel, UiState};
 
 /// Applies one action the UI emitted to the sample model and the UI state.
 pub fn apply(model: &mut Model, state: &mut UiState, action: &Action) {
@@ -42,7 +42,13 @@ pub fn apply(model: &mut Model, state: &mut UiState, action: &Action) {
         Action::ToggleQueue => state.panel = state.panel.toggle(Panel::Queue),
         Action::ToggleLyrics => state.panel = state.panel.toggle(Panel::Lyrics),
         Action::ClosePanel => state.panel = Panel::None,
-        Action::ToggleDevices => state.devices_open = !state.devices_open,
+        Action::ToggleDevices => {
+            state.devices_open = !state.devices_open;
+            // The sound comes first; the room is one click away.
+            if state.devices_open {
+                state.devices_tab = DevicesTab::Devices;
+            }
+        }
         Action::CloseOverlay => {
             state.devices_open = false;
             state.jam_qr = false;
@@ -92,7 +98,15 @@ pub fn apply(model: &mut Model, state: &mut UiState, action: &Action) {
             _ => {}
         },
         Action::SelectOutput(id) => model.devices.active_output = Some(id.clone()),
-        Action::Session(command) => session(model, command),
+        Action::Session(command) => {
+            let was_out = model.devices.jam.status == JamStatus::Out;
+            session(model, command);
+            // A room that just opened brings its tab forward, so the QR is in
+            // view without another click.
+            if was_out && state.devices_open && model.devices.jam.status != JamStatus::Out {
+                state.devices_tab = DevicesTab::Listen;
+            }
+        }
         // Back, forward and reload need a history the lab does not keep.
         Action::Back | Action::Forward | Action::Reload => {}
         _ => {}

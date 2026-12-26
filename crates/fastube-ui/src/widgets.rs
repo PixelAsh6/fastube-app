@@ -230,18 +230,18 @@ pub fn mode_switch(
 ) -> Option<bool> {
     let (off, on) = names;
     let pal = cx.palette;
-    let response = ui
-        .interact(
-            rect,
-            ui.scope_id().with(salt),
-            if enabled {
-                Sense::click()
-            } else {
-                Sense::hover()
-            },
+    let id = ui.scope_id().with(salt);
+    // While it cannot be changed it is only shown: not a control at all.
+    let response = if enabled {
+        Some(
+            ui.interact(rect, id, Sense::click())
+                .accessible_name(if is_on { on } else { off }),
         )
-        .accessible_name(if is_on { on } else { off });
-    let t = motion::fade(ui.ctx(), response.id, is_on, 0.20, cx.reduce_motion);
+    } else {
+        None
+    };
+    let t = motion::fade(ui.ctx(), id, is_on, 0.20, cx.reduce_motion);
+    let ink = if enabled { pal.text } else { pal.dim };
     ui.painter()
         .rect_filled(rect, rect.height() / 2.0, pal.glass(INPUT));
     // The knob goes under the name, so the name stays readable while the
@@ -255,7 +255,7 @@ pub fn mode_switch(
         ui,
         Role::Chip,
         off,
-        pal.text.gamma_multiply(1.0 - t),
+        ink.gamma_multiply(1.0 - t),
         rect.center(),
         rect.width(),
     );
@@ -263,11 +263,95 @@ pub fn mode_switch(
         ui,
         Role::Chip,
         on,
-        pal.text.gamma_multiply(t),
+        ink.gamma_multiply(t),
         rect.center(),
         rect.width(),
     );
-    (enabled && response.clicked()).then_some(!is_on)
+    response
+        .is_some_and(|response| response.clicked())
+        .then_some(!is_on)
+}
+
+/// A control with two named halves. Both names are always shown and a
+/// highlight slides under the chosen one. Returns the half that was clicked,
+/// when it is not the one shown.
+pub fn segmented(
+    ui: &mut Ui,
+    cx: &Cx,
+    rect: Rect,
+    salt: &'static str,
+    names: (&str, &str),
+    selected: usize,
+) -> Option<usize> {
+    let (off, on) = names;
+    let pal = cx.palette;
+    let half = rect.width() / 2.0;
+    let halves = [
+        Rect::from_min_size(rect.min, egui::vec2(half, rect.height())),
+        Rect::from_min_size(
+            rect.right_top() - egui::vec2(half, 0.0),
+            egui::vec2(half, rect.height()),
+        ),
+    ];
+    // Each half is its own button, so each can be found by its name.
+    let ids = [
+        ui.scope_id().with(salt).with(0),
+        ui.scope_id().with(salt).with(1),
+    ];
+    let responses = [
+        ui.interact(halves[0], ids[0], Sense::click())
+            .accessible_name(off),
+        ui.interact(halves[1], ids[1], Sense::click())
+            .accessible_name(on),
+    ];
+    let t = motion::fade(ui.ctx(), ids[0], selected == 1, 0.20, cx.reduce_motion);
+    ui.painter()
+        .rect_filled(rect, rect.height() / 2.0, pal.glass(INPUT));
+
+    // The chosen half holds the highlight; the other one lights up under
+    // the pointer. A press on either deepens it.
+    const INSET: f32 = 3.0;
+    let radius = (rect.height() - 2.0 * INSET) / 2.0;
+    let thumb = Rect::from_min_size(
+        egui::pos2(rect.left() + INSET + half * t, rect.top() + INSET),
+        egui::vec2(half - 2.0 * INSET, rect.height() - 2.0 * INSET),
+    );
+    ui.painter()
+        .rect_filled(thumb, radius, pal.glass(BUTTON_HOVER));
+    let other = halves[1 - selected].shrink(INSET);
+    let hover = hover_fade(ui, cx, &responses[1 - selected], "hover");
+    if hover > 0.001 {
+        let alpha = if responses[1 - selected].is_pointer_button_down_on() {
+            PRESSED
+        } else {
+            BUTTON_HOVER
+        };
+        ui.painter()
+            .rect_filled(other, radius, pal.glass(alpha * hover));
+    }
+    if responses[selected].is_pointer_button_down_on() {
+        ui.painter().rect_filled(thumb, radius, pal.glass(PRESSED));
+    }
+    text::line_centred(
+        ui,
+        Role::Chip,
+        off,
+        mix(pal.dim, pal.text, 1.0 - t),
+        halves[0].center(),
+        half - 8.0,
+    );
+    text::line_centred(
+        ui,
+        Role::Chip,
+        on,
+        mix(pal.dim, pal.text, t),
+        halves[1].center(),
+        half - 8.0,
+    );
+    responses
+        .into_iter()
+        .position(|response| response.clicked())
+        .filter(|&index| index != selected)
 }
 
 /// A round icon button, 38 points across.
@@ -696,7 +780,9 @@ pub fn track_row(
         (size::ROW, size::THUMB)
     };
     let rect = Rect::from_min_size(ui.cursor().min, egui::vec2(width, height));
-    let whole = ui.allocate_rect(rect, Sense::click());
+    let whole = ui
+        .allocate_rect(rect, Sense::click())
+        .accessible_name(row.title);
     let id = whole.id;
     let hover = hover_fade(ui, cx, &whole, "hover");
     if hover > 0.001 {
@@ -708,7 +794,9 @@ pub fn track_row(
 
     // The index, a play badge under the pointer, or bars while it plays.
     let lead = Rect::from_min_size(egui::pos2(x, mid - 11.0), egui::vec2(22.0, 22.0));
-    let play = ui.interact(lead, id.with("play"), Sense::click());
+    let play = ui
+        .interact(lead, id.with("play"), Sense::click())
+        .accessible_name("Play");
     if row.current {
         equalizer_at(ui, cx, lead, row.playing);
     } else if whole.hovered() {
@@ -735,9 +823,10 @@ pub fn track_row(
     let (duration_w, menu_w) = (44.0, size::ICON_BUTTON);
     let menu_left = rect.right() - 12.0 - menu_w;
     let duration_left = menu_left - 8.0 - duration_w;
-    // The album has its own column, between the text and the duration.
+    // The album has its own column, between the text and the duration, as
+    // long as the row leaves the title enough room beside it.
     let album_w = match (dense, row.album) {
-        (false, Some(_)) => (width * 0.22).clamp(96.0, 220.0),
+        (false, Some(_)) if width >= size::ROW_ALBUM_MIN => (width * 0.22).clamp(96.0, 220.0),
         _ => 0.0,
     };
     let album_left = duration_left - 12.0 - album_w;
@@ -754,15 +843,13 @@ pub fn track_row(
         text::line_height(ui, Role::Title),
         text::line_height(ui, Role::Small),
     );
-    let (title_mid, album_mid, artist_mid) = if dense {
-        let stack = (title_h + small_h) / 4.0;
-        (
-            mid - stack + title_h / 2.0,
-            mid,
-            mid + stack - small_h / 2.0,
-        )
+    // Three lines around an album, two without one.
+    let stacked = dense || album_w == 0.0;
+    let lines = title_h + if stacked { 1.0 } else { 2.0 } * small_h;
+    let top = mid - lines / 2.0;
+    let (title_mid, album_mid, artist_mid) = if stacked {
+        (top + title_h / 2.0, mid, top + title_h + small_h / 2.0)
     } else {
-        let top = mid - (title_h + 2.0 * small_h) / 2.0;
         (
             top + title_h / 2.0,
             top + title_h + small_h / 2.0,
@@ -780,13 +867,21 @@ pub fn track_row(
         egui::pos2(x, title_mid),
         text_w,
     );
-    let title_hit = ui.interact(
-        title_rect.expand2(egui::vec2(0.0, 3.0)),
-        id.with("title"),
-        Sense::click(),
-    );
-    underline(ui, title_rect, title_hit.hovered(), title_color);
-    let title_hit = title_hit.on_hover_cursor(egui::CursorIcon::PointingHand);
+    // On a page the title opens the album and the artist their page, each
+    // underlined on hover. In the queue the whole row is one button.
+    let title_hit = if dense {
+        None
+    } else {
+        let hit = ui
+            .interact(
+                title_rect.expand2(egui::vec2(0.0, 3.0)),
+                id.with("title"),
+                Sense::click(),
+            )
+            .accessible_name("Album");
+        underline(ui, title_rect, hit.hovered(), title_color);
+        Some(hit.on_hover_cursor(egui::CursorIcon::PointingHand))
+    };
 
     // Line two: the album, in its column.
     let mut album_clicked = false;
@@ -801,11 +896,13 @@ pub fn track_row(
             egui::pos2(album_left, album_mid),
             album_w,
         );
-        let hit = ui.interact(
-            shown.expand2(egui::vec2(0.0, 3.0)),
-            id.with("album"),
-            Sense::click(),
-        );
+        let hit = ui
+            .interact(
+                shown.expand2(egui::vec2(0.0, 3.0)),
+                id.with("album"),
+                Sense::click(),
+            )
+            .accessible_name("Album");
         underline(ui, shown, hit.hovered(), pal.text);
         let hit = hit.on_hover_cursor(egui::CursorIcon::PointingHand);
         album_clicked = hit.clicked();
@@ -842,13 +939,19 @@ pub fn track_row(
         egui::pos2(artist_x, artist_mid),
         text_right - artist_x,
     );
-    let artist_hit = ui.interact(
-        artist_rect.expand2(egui::vec2(0.0, 3.0)),
-        id.with("artist"),
-        Sense::click(),
-    );
-    underline(ui, artist_rect, artist_hit.hovered(), pal.text);
-    let artist_hit = artist_hit.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let artist_hit = if dense {
+        None
+    } else {
+        let hit = ui
+            .interact(
+                artist_rect.expand2(egui::vec2(0.0, 3.0)),
+                id.with("artist"),
+                Sense::click(),
+            )
+            .accessible_name("Artist");
+        underline(ui, artist_rect, hit.hovered(), pal.text);
+        Some(hit.on_hover_cursor(egui::CursorIcon::PointingHand))
+    };
 
     // The duration and the menu button, on the middle line.
     if let Some(duration) = row.duration {
@@ -869,7 +972,9 @@ pub fn track_row(
         egui::pos2(menu_left, mid - size::ICON_BUTTON / 2.0),
         egui::vec2(menu_w, size::ICON_BUTTON),
     );
-    let menu = ui.interact(menu_rect, id.with("menu"), Sense::click());
+    let menu = ui
+        .interact(menu_rect, id.with("menu"), Sense::click())
+        .accessible_name("More options");
     let menu_hover = hover_fade(ui, cx, &menu, "halo");
     if menu_hover > 0.001 {
         ui.painter()
@@ -880,8 +985,8 @@ pub fn track_row(
 
     RowOut {
         play: whole.clicked() || play.clicked(),
-        album: title_hit.clicked() || album_clicked,
-        artist: artist_hit.clicked(),
+        album: title_hit.is_some_and(|hit| hit.clicked()) || album_clicked,
+        artist: artist_hit.is_some_and(|hit| hit.clicked()),
         menu: whole.secondary_clicked() || menu.clicked(),
     }
 }

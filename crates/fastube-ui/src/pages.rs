@@ -19,6 +19,7 @@ pub fn home(ui: &mut Ui, p: &mut Pass, _g: &Geometry) {
         .id_salt("page-home")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            text::scrolling(ui);
             // The one width every cell on this page is sized from, and the x
             // it starts at (layout rule 2). Both come from the scroll area
             // itself, so the sidebar's width and a visible scrollbar are
@@ -173,15 +174,33 @@ fn shelf(ui: &mut Ui, p: &mut Pass, left: f32, width: f32, index: usize) {
             });
         }
         ShelfKind::Chips => {
+            // Chips wrap onto a second row and stop there, whatever the
+            // window width: the page never scrolls sideways.
             ui.push_id(index, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add_space(size::CONTENT_LEFT);
-                    for item in &shelf.items {
-                        if let MediaItem::Card(card) = item {
-                            widgets::chip(ui, &cx, &card.title, false);
+                ui.scope_builder(
+                    UiBuilder::new()
+                        .id_salt("chips")
+                        .max_rect(Rect::from_min_size(
+                            egui::pos2(ui.cursor().left(), ui.cursor().top()),
+                            egui::vec2(ui.available_width(), 2.0 * size::CHIP_H + 8.0),
+                        ))
+                        .layout(
+                            egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                        ),
+                    |ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                        ui.add_space(size::CONTENT_LEFT);
+                        let top = ui.cursor().top();
+                        for item in &shelf.items {
+                            if ui.cursor().top() > top + size::CHIP_H {
+                                break;
+                            }
+                            if let MediaItem::Card(card) = item {
+                                widgets::chip(ui, &cx, &card.title, false);
+                            }
                         }
-                    }
-                });
+                    },
+                );
             });
         }
         _ => {

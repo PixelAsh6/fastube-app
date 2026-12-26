@@ -3,11 +3,13 @@
 //! together. It draws from the model and asks for actions; the app carries
 //! them out.
 
+use std::sync::Arc;
+
 use egui::{Color32, Id, Rect, Sense, Ui, UiBuilder};
 use fastube_core::action::{Action, SessionCommand};
 use fastube_core::model::{DeviceKind, DeviceRole, JamMode, JamStatus, OutputDevice};
 
-use super::shell::{Geometry, Pass};
+use super::shell::{DevicesTab, Geometry, Pass};
 use crate::icons::{self, Icon};
 use crate::layout::size;
 use crate::text;
@@ -17,22 +19,38 @@ use crate::widgets;
 /// Space between the popover's edge and its content.
 const PAD: f32 = 16.0;
 
+/// Height of the tabs that lead the popover while a jam runs, and the space
+/// under them.
+const TABS_H: f32 = 32.0;
+const TABS_GAP: f32 = 14.0;
+
+/// What the listen-together tab needs around its QR, for a host: the tabs,
+/// the heading, the code row, the mode switch, the caption, one row of
+/// members, the two guest toggles and the way out.
+const LISTEN_AROUND: f32 = 322.0;
+/// The two guest toggles, which only the host sees, and the height of one.
+const TOGGLES_H: f32 = 64.0;
+const TOGGLE_ROW: f32 = 32.0;
+
 /// Draws the popover while it is open: its bottom edge on the player bar's
 /// top edge, its right edge 12 points inside the window. A press outside it
-/// closes it; Escape is handled by the shell's shortcuts.
-pub(crate) fn popover(ui: &mut Ui, p: &mut Pass, g: &Geometry) {
+/// closes it; Escape is handled by the shell's shortcuts. While a jam runs,
+/// `tab` says which half is shown.
+pub(crate) fn popover(ui: &mut Ui, p: &mut Pass, g: &Geometry, tab: &mut DevicesTab) {
     let ctx = ui.ctx().clone();
     // The seek line runs along the bar's top edge, so the popover sits on it
     // and none of the page is spent on a gap.
     let anchor = egui::pos2(g.window.right() - 12.0, g.window.bottom() - g.bar_h);
     let room = (anchor.y - (g.window.top() + size::TITLE_H + 8.0) - 2.0 * PAD).max(120.0);
     let pal = p.cx.palette;
+    let running = p.model.devices.jam.status != JamStatus::Out;
+    let height_key = if running { Some(*tab) } else { None };
     // The popover is as tall as its content. When that is more than `room`,
     // it scrolls inside it. The height is known only once drawn, so this
     // frame goes by the previous one; and the scrolling case gets a fixed
     // height, so it never depends on the popover's own size last frame.
     let tall = ctx
-        .data_mut(|data| data.get_temp::<f32>(height_id()))
+        .data_mut(|data| data.get_temp::<f32>(height_id(height_key)))
         .is_some_and(|height| height > room);
     let area = egui::Area::new(Id::unique("devices-popover"))
         .order(egui::Order::Foreground)
@@ -59,9 +77,12 @@ pub(crate) fn popover(ui: &mut Ui, p: &mut Pass, g: &Geometry) {
                             .min_scrolled_height(room)
                             .max_height(room)
                             .auto_shrink([false, false])
-                            .show(ui, |ui| body(ui, p));
+                            .show(ui, |ui| {
+                                text::scrolling(ui);
+                                body(ui, p, tab, room)
+                            });
                     } else {
-                        body(ui, p);
+                        body(ui, p, tab, room);
                     }
                 })
         });
@@ -73,7 +94,9 @@ pub(crate) fn popover(ui: &mut Ui, p: &mut Pass, g: &Geometry) {
                 .latest_pos()
                 .is_some_and(|pos| !rect.contains(pos))
     });
-    if close {
+    // While the room's QR covers the window, a click out there belongs to
+    // that view, not to this popover.
+    if close && !p.jam_qr {
         p.actions.push(Action::CloseOverlay);
     }
 }
@@ -108,7 +131,7 @@ pub(crate) fn jam_qr(ui: &mut Ui, p: &mut Pass, g: &Geometry) {
                 egui::vec2(side, side),
             );
             ui.painter().rect_filled(tile, 24, Color32::WHITE);
-            qr_code(ui, tile.shrink(side * 0.07), &room.code);
+            qr_code(ui, tile, &room.invite_url);
 
             let centre_x = window.center().x;
             let text_w = window.width() - 40.0;
@@ -148,7 +171,8 @@ pub(crate) fn jam_qr(ui: &mut Ui, p: &mut Pass, g: &Geometry) {
                 Role::Small,
                 "Click anywhere, or press Escape, to go back",
                 pal.faint,
-                egui::pos2(centre_x, window.bottom() - 26.0),
+                // Over the page, not over the dimmed player bar.
+                egui::pos2(centre_x, window.bottom() - g.bar_h - 24.0),
                 text_w,
             );
             (backdrop.clicked(), copied)
@@ -162,46 +186,72 @@ pub(crate) fn jam_qr(ui: &mut Ui, p: &mut Pass, g: &Geometry) {
     }
 }
 
-fn body(ui: &mut Ui, p: &mut Pass) {
+fn body(ui: &mut Ui, p: &mut Pass, tab: &mut DevicesTab, available: f32) {
     let cx = p.cx;
     let origin = ui.cursor().min;
     let left = origin.x;
     let right = left + size::POPOVER_W - 2.0 * PAD;
     let mut y = origin.y;
 
-    // While a room is running, its card leads, so the QR is in view at once.
-    let (in_room, joining) = {
-        let jam = &p.model.devices.jam;
-        (
-            jam.status == JamStatus::In && jam.room.is_some(),
-            jam.status == JamStatus::Joining,
-        )
+    // While a room is running or being joined, the popover has two halves:
+    // the sound and the devices on one, the room on the other.
+    let running = p.model.devices.jam.status != JamStatus::Out;
+    let key = if running { Some(*tab) } else { None };
+    let y = if running {
+        let tabs = row_at(left, right - left, y, TABS_H);
+        if let Some(next) = widgets::segmented(
+            ui,
+            &cx,
+            tabs,
+            "devices-tabs",
+            ("Devices", "Listen together"),
+            usize::from(*tab == DevicesTab::Listen),
+        ) {
+            *tab = if next == 1 {
+                DevicesTab::Listen
+            } else {
+                DevicesTab::Devices
+            };
+        }
+        y += TABS_H + TABS_GAP;
+        match *tab {
+            DevicesTab::Devices => {
+                let y = outputs(ui, p, left, right, y);
+                let y = section_gap(ui, &cx, left, right, y, false);
+                devices(ui, p, left, right, y)
+            }
+            DevicesTab::Listen => jam_card(ui, p, left, right, y, available),
+        }
+    } else {
+        // No room: one column, and listening together comes last.
+        let y = outputs(ui, p, left, right, y);
+        let y = section_gap(ui, &cx, left, right, y, false);
+        let y = devices(ui, p, left, right, y);
+        let y = section_gap(ui, &cx, left, right, y, false);
+        jam_out(ui, p, left, right, y)
     };
-    if in_room || joining {
-        y = jam_card(ui, p, left, right, y);
-    }
-    y = section_gap(ui, &cx, left, right, y, !(in_room || joining));
-    y = outputs(ui, p, left, right, y);
-    y = section_gap(ui, &cx, left, right, y, false);
-    y = devices(ui, p, left, right, y);
-    if !(in_room || joining) {
-        y = section_gap(ui, &cx, left, right, y, false);
-        y = jam_out(ui, p, left, right, y);
-    }
 
     // Everything above was painted in place; this claims its height, and
-    // the next frame learns how tall the content is.
-    let height = y + PAD - origin.y;
+    // the next frame learns how tall the content is. The frame around it
+    // adds the padding on both sides.
+    let height = y - origin.y;
     ui.ctx()
-        .data_mut(|data| data.insert_temp(height_id(), height));
+        .data_mut(|data| data.insert_temp(height_id(key), height));
     ui.allocate_rect(
-        Rect::from_min_max(origin, egui::pos2(right, y + PAD)),
+        Rect::from_min_max(origin, egui::pos2(right, y)),
         Sense::hover(),
     );
 }
 
-fn height_id() -> Id {
-    Id::unique("devices-popover-height")
+/// The id the content height is remembered under. Each tab keeps its own, so
+/// switching between two tabs of different heights never shows a wrong size.
+fn height_id(tab: Option<DevicesTab>) -> Id {
+    let id = Id::unique("devices-popover-height");
+    match tab {
+        Some(DevicesTab::Devices) => id.with("devices"),
+        Some(DevicesTab::Listen) => id.with("listen"),
+        None => id,
+    }
 }
 
 /// A row of the popover, as wide as its content.
@@ -300,9 +350,9 @@ fn devices(ui: &mut Ui, p: &mut Pass, left: f32, right: f32, mut y: f32) -> f32 
     y
 }
 
-fn jam_card(ui: &mut Ui, p: &mut Pass, left: f32, right: f32, y: f32) -> f32 {
+fn jam_card(ui: &mut Ui, p: &mut Pass, left: f32, right: f32, y: f32, available: f32) -> f32 {
     match p.model.devices.jam.status {
-        JamStatus::In => jam_in(ui, p, left, right, y),
+        JamStatus::In => jam_in(ui, p, left, right, y, available),
         JamStatus::Joining => jam_joining(ui, p, left, right, y),
         JamStatus::Out => jam_out(ui, p, left, right, y),
     }
@@ -410,8 +460,9 @@ fn jam_joining(ui: &mut Ui, p: &mut Pass, left: f32, right: f32, y: f32) -> f32 
 }
 
 /// In a room: the QR to join by, the mode, who is in it, what guests may do,
-/// and the way out.
-fn jam_in(ui: &mut Ui, p: &mut Pass, left: f32, right: f32, mut y: f32) -> f32 {
+/// and the way out. `height` is what the popover has to offer, which decides
+/// how large the QR can be.
+fn jam_in(ui: &mut Ui, p: &mut Pass, left: f32, right: f32, mut y: f32, height: f32) -> f32 {
     let cx = p.cx;
     let pal = cx.palette;
     let full = right - left;
@@ -427,18 +478,24 @@ fn jam_in(ui: &mut Ui, p: &mut Pass, left: f32, right: f32, mut y: f32) -> f32 {
     heading(ui, &cx, left, right, y, "LISTEN TOGETHER", Some(&members));
     y += 22.0;
 
-    // The code as a QR, as wide as the popover. A click shows it full size.
-    let qr = row_at(left, full, y, full);
+    // The code as a QR, as wide as the popover when the window has the
+    // height for it and for everything under it, and smaller otherwise. A
+    // click shows it full size.
+    let around = LISTEN_AROUND - if room.is_host { 0.0 } else { TOGGLES_H };
+    let side = full.min((height - around).max(120.0));
+    // The tile is as wide as the popover; the code in it is a square.
+    let qr = row_at(left, full, y, side);
+    let code = Rect::from_center_size(qr.center(), egui::vec2(side, side));
     ui.painter().rect_filled(qr, 14, Color32::WHITE);
-    qr_code(ui, qr.shrink(20.0), &room.code);
+    qr_code(ui, code, &room.invite_url);
     let hit = ui
         .interact(qr, ui.scope_id().with("qr"), Sense::click())
-        .on_hover_text("Show full size")
+        .accessible_name("Show the QR code full size")
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     if hit.clicked() {
         p.actions.push(Action::ShowJamQr);
     }
-    y += full + 10.0;
+    y += side + 10.0;
 
     // The code in plain text, and a way to share it.
     let copy_w = widgets::pill_width(ui, "Copy link", true);
@@ -572,7 +629,7 @@ fn jam_in(ui: &mut Ui, p: &mut Pass, left: f32, right: f32, mut y: f32) -> f32 {
         .into_iter()
         .enumerate()
         {
-            let rect = row_at(left, full, y, 28.0);
+            let rect = row_at(left, full, y, TOGGLE_ROW);
             if let Some(on) = toggle_row(ui, &cx, rect, index, label, on) {
                 let mut next = permissions.clone();
                 if index == 0 {
@@ -583,7 +640,7 @@ fn jam_in(ui: &mut Ui, p: &mut Pass, left: f32, right: f32, mut y: f32) -> f32 {
                 p.actions
                     .push(Action::Session(SessionCommand::SetPermissions(next)));
             }
-            y += 28.0;
+            y += TOGGLE_ROW;
         }
     }
 
@@ -725,21 +782,19 @@ fn device_row(
         if here { cx.lift() } else { pal.text },
     );
 
-    // Two lines, centred on the row: each sits half a stack away from the
-    // middle, so neither touches the highlight's edge.
+    // Two lines, centred on the row as one block with a hairline between
+    // them, so neither touches the highlight's edge.
     let text_x = badge.right() + 10.0;
     let text_w = (rect.right() - 12.0 - text_x).max(20.0);
-    let (title_h, small_h) = (
-        text::line_height(ui, Role::Title),
-        text::line_height(ui, Role::Small),
-    );
-    let stack = (title_h + small_h) / 4.0;
+    let title_h = text::line_height(ui, Role::Title);
+    let small_h = text::line_height(ui, Role::Small);
+    const GAP: f32 = 1.0;
     text::line_centred_on(
         ui,
         Role::Title,
         name,
         pal.text,
-        egui::pos2(text_x, mid - stack + title_h / 2.0),
+        egui::pos2(text_x, mid - GAP / 2.0 - title_h / 2.0),
         text_w,
     );
     text::line_centred_on(
@@ -747,7 +802,7 @@ fn device_row(
         Role::Small,
         if here { "Playing here" } else { "Remote" },
         if here { cx.lift() } else { pal.dim },
-        egui::pos2(text_x, mid + stack - small_h / 2.0),
+        egui::pos2(text_x, mid + GAP / 2.0 + small_h / 2.0),
         text_w,
     );
     !here && response.clicked()
@@ -823,13 +878,17 @@ fn field(
             ))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut draft)
-                    .desired_width(f32::INFINITY)
-                    .frame(egui::Frame::NONE)
-                    .font(Role::Body.font())
-                    .hint_text(hint),
-            );
+            let response = ui
+                .add(
+                    egui::TextEdit::singleline(&mut draft)
+                        .desired_width(f32::INFINITY)
+                        .frame(egui::Frame::NONE)
+                        .font(Role::Body.font())
+                        .hint_text(hint),
+                )
+                // The box is known by its hint, as it is for someone
+                // looking at it.
+                .accessible_name(hint);
             if response.changed() {
                 edited = Some(draft.clone());
             }
@@ -869,65 +928,72 @@ fn toggle_row(
             )
             .inner
         })
-        .inner;
+        .inner
+        .accessible_name(label);
     response.changed().then_some(!on)
 }
 
-/// A stand-in for the room's QR code. It has the three finder squares and a
-/// pattern fixed by the code, so the layout can be judged before a QR encoder
-/// is chosen. It encodes nothing.
-fn qr_code(ui: &Ui, rect: Rect, code: &str) {
-    const MODULES: usize = 21;
-    let unit = rect.width() / (MODULES + 2) as f32;
-    let module = |x: usize, y: usize| {
-        ui.painter().rect_filled(
-            Rect::from_min_size(
-                egui::pos2(
-                    rect.left() + (x as f32 + 1.0) * unit,
-                    rect.top() + (y as f32 + 1.0) * unit,
-                ),
-                egui::vec2(unit + 0.4, unit + 0.4),
-            ),
-            0,
-            Color32::BLACK,
-        );
-    };
-    let finder = |ox: usize, oy: usize| {
-        for y in 0..7 {
-            for x in 0..7 {
-                let ring = x == 0 || x == 6 || y == 0 || y == 6;
-                let eye = (2..=4).contains(&x) && (2..=4).contains(&y);
-                if ring || eye {
-                    module(ox + x, oy + y);
-                }
-            }
-        }
-    };
-    finder(0, 0);
-    finder(MODULES - 7, 0);
-    finder(0, MODULES - 7);
+/// A QR code and the text it was built from. Building a code is too much
+/// work to repeat every frame, so it stays in egui's memory until the text
+/// changes.
+struct KeptCode {
+    text: String,
+    code: Option<Arc<fast_qr::QRCode>>,
+}
 
-    let mut seed = code.bytes().fold(0x9E37_79B9_u64, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
-    });
-    for y in 0..MODULES {
-        for x in 0..MODULES {
-            let corner =
-                (x < 8 && y < 8) || (x >= MODULES - 8 && y < 8) || (x < 8 && y >= MODULES - 8);
-            if corner {
+fn kept_code(ctx: &egui::Context, text: &str) -> Option<Arc<fast_qr::QRCode>> {
+    let id = Id::unique("jam-qr-code");
+    let kept = ctx
+        .data(|data| data.get_temp::<Arc<KeptCode>>(id))
+        .filter(|kept| kept.text == text)
+        .unwrap_or_else(|| {
+            Arc::new(KeptCode {
+                text: text.to_owned(),
+                // Medium error correction: a phone reads it more surely when
+                // the code is small on the screen or seen at an angle.
+                code: fast_qr::QRBuilder::new(text.as_bytes())
+                    .ecl(fast_qr::ECL::M)
+                    .build()
+                    .ok()
+                    .map(Arc::new),
+            })
+        });
+    let code = kept.code.clone();
+    ctx.data_mut(|data| data.insert_temp(id, kept));
+    code
+}
+
+/// Draws `text` as a QR code that fills `tile`. The tile must be light, and
+/// it holds the four modules of quiet zone the code needs on every side.
+fn qr_code(ui: &Ui, tile: Rect, text: &str) {
+    let Some(code) = kept_code(ui.ctx(), text) else {
+        return;
+    };
+    let n = code.size;
+    let unit = tile.width() / (n + 8) as f32;
+    let origin = tile.min + egui::vec2(4.0 * unit, 4.0 * unit);
+    // One rectangle per run of dark modules in a row.
+    for (row, modules) in code.data[..n * n].chunks_exact(n).enumerate() {
+        let mut col = 0;
+        while col < n {
+            if !modules[col].value() {
+                col += 1;
                 continue;
             }
-            seed = seed
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            let on = if x == 6 || y == 6 {
-                (x + y) % 2 == 0
-            } else {
-                (seed >> 63) == 1
-            };
-            if on {
-                module(x, y);
+            let start = col;
+            while col < n && modules[col].value() {
+                col += 1;
             }
+            let top = origin.y + row as f32 * unit;
+            ui.painter().rect_filled(
+                Rect::from_min_max(
+                    egui::pos2(origin.x + start as f32 * unit, top),
+                    // A hair over the edge, so no seam shows between rows.
+                    egui::pos2(origin.x + col as f32 * unit + 0.3, top + unit + 0.3),
+                ),
+                0.0,
+                Color32::BLACK,
+            );
         }
     }
 }
