@@ -1,0 +1,20 @@
+[package]
+name = "fastube-ui"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "FasTUBE UI: themes, widgets and screens rendered from the model in fastube-core"
+publish = false
+
+[dependencies]
+egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
+fastube-core = { path = "../fastube-core" }
+
+[dev-dependencies]
+eframe = { version = "0.38", default-features = false, features = [
+    "default_fonts",
+    "glow",
+    "clipboard",
+    "links",
+    "system_fonts",
+] }

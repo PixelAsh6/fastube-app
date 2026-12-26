@@ -1,0 +1,779 @@
+//! Building blocks: buttons, pills, chips, toggles, sliders, covers, cards
+//! and track rows. Each takes the frame's [`Cx`], so no widget picks its own
+//! colour or size, and each reports what the user did instead of acting.
+
+use std::time::Duration;
+
+use egui::load::SizedTexture;
+use egui::{Color32, Image, Pos2, Rect, Response, Sense, TextureHandle, Ui};
+use fastube_core::model::format_time;
+
+use crate::icons::{self, Icon};
+use crate::layout::size;
+use crate::motion;
+use crate::text;
+use crate::theme::{BUTTON_HOVER, Cx, HALO, HOVER, INPUT, PRESSED, Role, SELECTED, mix};
+
+/// Seconds a hover highlight takes.
+pub const HOVER_SECS: f32 = 0.15;
+
+/// 0 -> 1 as the pointer arrives on `response`, 1 -> 0 as it leaves.
+fn hover_fade(ui: &Ui, cx: &Cx, response: &Response, salt: &'static str) -> f32 {
+    motion::fade(
+        ui.ctx(),
+        response.id.with(salt),
+        response.hovered(),
+        HOVER_SECS,
+        cx.reduce_motion,
+    )
+}
+
+/// True while the pointer is pressed on `response`.
+fn pressed(response: &Response) -> bool {
+    response.is_pointer_button_down_on()
+}
+
+/// A square button with one icon. `label` is its accessible name and tooltip.
+pub fn icon_button(ui: &mut Ui, cx: &Cx, icon: Icon, glyph: f32, label: &str) -> Response {
+    icon_button_state(ui, cx, icon, glyph, label, false)
+}
+
+/// [`icon_button`] with an on state: a glass disc behind the glyph, drawn in
+/// the accent colour.
+pub fn icon_toggle(
+    ui: &mut Ui,
+    cx: &Cx,
+    icon: Icon,
+    glyph: f32,
+    label: &str,
+    on: bool,
+) -> Response {
+    icon_button_state(ui, cx, icon, glyph, label, on)
+}
+
+fn icon_button_state(
+    ui: &mut Ui,
+    cx: &Cx,
+    icon: Icon,
+    glyph: f32,
+    label: &str,
+    on: bool,
+) -> Response {
+    let pal = &cx.palette;
+    let side = size::ICON_BUTTON;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side), Sense::click());
+    let response = response.accessible_name(label);
+    let hover = hover_fade(ui, cx, &response, "halo");
+    let fill = if pressed(&response) {
+        pal.glass(PRESSED)
+    } else if on {
+        pal.glass(SELECTED)
+    } else {
+        pal.glass(HALO * hover)
+    };
+    if fill.a() > 0 {
+        ui.painter().rect_filled(rect, 10, fill);
+    }
+    let color = if on {
+        cx.lift()
+    } else if response.hovered() {
+        pal.text
+    } else {
+        pal.dim
+    };
+    icons::paint_at(ui, rect, icon, glyph, color);
+    response.on_hover_text(label)
+}
+
+/// Fill of a pill or round button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fill {
+    /// The main action of a group: white in the dark theme.
+    Primary,
+    /// A secondary action on glass.
+    Glass,
+    /// No fill until hovered.
+    Ghost,
+}
+
+fn fill_for(cx: &Cx, response: &Response, fill: Fill) -> (Color32, Color32) {
+    let pal = &cx.palette;
+    match fill {
+        Fill::Primary => {
+            let bg = if pressed(response) {
+                mix(pal.primary, pal.dim, 0.25)
+            } else {
+                pal.primary
+            };
+            (bg, pal.on_primary)
+        }
+        Fill::Glass => {
+            let alpha = if pressed(response) {
+                PRESSED
+            } else if response.hovered() {
+                BUTTON_HOVER
+            } else {
+                INPUT
+            };
+            (pal.glass(alpha), pal.text)
+        }
+        Fill::Ghost => {
+            let alpha = if pressed(response) {
+                PRESSED
+            } else if response.hovered() {
+                HOVER
+            } else {
+                0.0
+            };
+            (pal.glass(alpha), pal.text)
+        }
+    }
+}
+
+/// A pill button, 38 points high: an optional icon and a label.
+pub fn pill(ui: &mut Ui, cx: &Cx, label: &str, icon: Option<Icon>, fill: Fill) -> Response {
+    let text_w = text::width(ui, Role::Button, label);
+    let icon_w = if icon.is_some() { 26.0 } else { 0.0 };
+    let width = (32.0 + icon_w + text_w).max(64.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, size::PILL_H), Sense::click());
+    let (bg, fg) = fill_for(cx, &response, fill);
+    let mid = rect.center().y;
+    ui.painter().rect_filled(rect, size::PILL_H / 2.0, bg);
+    let mut x = rect.left() + (rect.width() - icon_w - text_w) / 2.0;
+    if let Some(icon) = icon {
+        icons::paint_at(
+            ui,
+            Rect::from_center_size(egui::pos2(x + 9.0, mid), egui::vec2(18.0, 18.0)),
+            icon,
+            18.0,
+            fg,
+        );
+        x += 26.0;
+    }
+    text::line_centred_on(
+        ui,
+        Role::Button,
+        label,
+        fg,
+        egui::pos2(x, mid),
+        rect.right() - x,
+    );
+    response.accessible_name(label)
+}
+
+/// A round icon button, 38 points across.
+pub fn round_button(
+    ui: &mut Ui,
+    cx: &Cx,
+    icon: Icon,
+    glyph: f32,
+    label: &str,
+    fill: Fill,
+) -> Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(size::PILL_H, size::PILL_H), Sense::click());
+    let (bg, fg) = fill_for(cx, &response, fill);
+    ui.painter()
+        .circle_filled(rect.center(), size::PILL_H / 2.0, bg);
+    icons::paint_at(ui, rect, icon, glyph, fg);
+    response.accessible_name(label).on_hover_text(label)
+}
+
+/// A filter chip, 34 points high. Selected chips sit on a stronger glass.
+pub fn chip(ui: &mut Ui, cx: &Cx, label: &str, selected: bool) -> Response {
+    let text_w = text::width(ui, Role::Chip, label);
+    let width = 28.0 + text_w;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, size::CHIP_H), Sense::click());
+    let pal = &cx.palette;
+    let chosen = motion::fade(ui.ctx(), response.id, selected, 0.20, cx.reduce_motion);
+    let base = if pressed(&response) {
+        PRESSED
+    } else if response.hovered() {
+        BUTTON_HOVER
+    } else {
+        0.0
+    };
+    let alpha = base + (SELECTED - base).max(0.0) * chosen;
+    ui.painter()
+        .rect_filled(rect, size::CHIP_H / 2.0, pal.glass(alpha));
+    let color = mix(pal.dim, pal.text, chosen);
+    text::line_centred_on(ui, Role::Chip, label, color, rect.center(), text_w);
+    response.accessible_name(label)
+}
+
+/// An on/off switch, 44 x 26 points. Returns a response whose `changed()`
+/// is set on the click that flips it.
+pub fn toggle(ui: &mut Ui, cx: &Cx, on: bool) -> Response {
+    let (rect, mut response) =
+        ui.allocate_exact_size(egui::vec2(size::TOGGLE_W, size::TOGGLE_H), Sense::click());
+    let pal = &cx.palette;
+    let t = motion::fade(ui.ctx(), response.id, on, 0.20, cx.reduce_motion);
+    ui.painter().rect_filled(
+        rect,
+        size::TOGGLE_H / 2.0,
+        mix(pal.glass(INPUT), pal.primary, t),
+    );
+    let knob = (size::TOGGLE_H - 4.0) / 2.0;
+    let travel = rect.width() - 4.0 - 2.0 * knob;
+    let x = rect.left() + 2.0 + knob + travel * t;
+    ui.painter().circle_filled(
+        egui::pos2(x, rect.center().y),
+        knob,
+        mix(pal.dim, pal.on_primary, t),
+    );
+    if response.clicked() {
+        response.mark_changed();
+    }
+    response
+}
+
+/// What a slider did this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SliderOut {
+    /// Position under the pointer while dragging.
+    pub scrub: Option<f32>,
+    /// A position to act on: a click, or a drag that just ended.
+    pub commit: Option<f32>,
+}
+
+/// A thin slider, 3 points thick, growing to 5 and growing a knob while the
+/// pointer is on it. `value` is 0..1. The track is drawn in the accent when
+/// `on`, for instance while a track plays.
+pub fn slider(ui: &mut Ui, cx: &Cx, side: egui::Vec2, value: f32, on: bool) -> SliderOut {
+    let (rect, response) = ui.allocate_exact_size(side, Sense::click_and_drag());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    slider_on(ui, cx, rect, rect.center().y, response, value, on)
+}
+
+/// [`slider`] over a hit area the caller already owns, with the track drawn
+/// at `track_y`. For the seek line on the top edge of the player bar.
+pub fn slider_on(
+    ui: &Ui,
+    cx: &Cx,
+    rect: Rect,
+    track_y: f32,
+    response: Response,
+    value: f32,
+    on: bool,
+) -> SliderOut {
+    let active = response.hovered() || response.dragged() || response.has_focus();
+    let grow = motion::fade(ui.ctx(), response.id, active, HOVER_SECS, cx.reduce_motion);
+    let at = |pos: Pos2| ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+    let mut out = SliderOut::default();
+    if response.dragged() {
+        out.scrub = response.interact_pointer_pos().map(at);
+    } else if response.drag_stopped() || response.clicked() {
+        out.commit = response.hover_pos().map(at);
+    }
+    let shown = out
+        .scrub
+        .or(out.commit)
+        .unwrap_or_else(|| value.clamp(0.0, 1.0));
+
+    let pal = &cx.palette;
+    let mid = track_y;
+    let thickness = 3.0 + 2.0 * grow;
+    let track = Rect::from_min_max(
+        egui::pos2(rect.left(), mid - thickness / 2.0),
+        egui::pos2(rect.right(), mid + thickness / 2.0),
+    );
+    ui.painter()
+        .rect_filled(track, thickness / 2.0, pal.glass(0.18 + 0.10 * grow));
+    let reached = rect.left() + rect.width() * shown;
+    ui.painter().rect_filled(
+        Rect::from_min_max(track.min, egui::pos2(reached, track.bottom())),
+        thickness / 2.0,
+        if on { cx.lift() } else { pal.text },
+    );
+    if grow > 0.001 {
+        ui.painter()
+            .circle_filled(egui::pos2(reached, mid), 6.0 * grow, pal.text);
+    }
+    out
+}
+
+/// What an icon button shows: a stable id salt, the glyph, its size in
+/// points, and its accessible name, which doubles as its tooltip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Face<'a> {
+    pub salt: &'static str,
+    pub icon: Icon,
+    pub glyph: f32,
+    pub label: &'a str,
+}
+
+impl<'a> Face<'a> {
+    pub const fn new(salt: &'static str, icon: Icon, glyph: f32, label: &'a str) -> Self {
+        Self {
+            salt,
+            icon,
+            glyph,
+            label,
+        }
+    }
+}
+
+/// [`icon_button`] over a hit area the caller placed, with its own corner
+/// radius. For the title row arrows and the window buttons.
+pub fn icon_button_at(ui: &mut Ui, cx: &Cx, rect: Rect, face: Face<'_>, radius: u8) -> Response {
+    let pal = &cx.palette;
+    let response = ui
+        .interact(rect, ui.scope_id().with(face.salt), Sense::click())
+        .accessible_name(face.label);
+    let hover = hover_fade(ui, cx, &response, "halo");
+    let alpha = if pressed(&response) {
+        PRESSED
+    } else {
+        BUTTON_HOVER * hover
+    };
+    if alpha > 0.0 {
+        ui.painter().rect_filled(rect, radius, pal.glass(alpha));
+    }
+    let color = if response.hovered() {
+        pal.text
+    } else {
+        pal.dim
+    };
+    icons::paint_at(ui, rect, face.icon, face.glyph, color);
+    response.on_hover_text(face.label)
+}
+
+/// [`icon_toggle`] over a hit area the caller placed: for the shuffle and
+/// repeat buttons in the player bar.
+pub fn icon_toggle_at(ui: &mut Ui, cx: &Cx, rect: Rect, face: Face<'_>, on: bool) -> Response {
+    let pal = &cx.palette;
+    let response = ui
+        .interact(rect, ui.scope_id().with(face.salt), Sense::click())
+        .accessible_name(face.label);
+    let hover = hover_fade(ui, cx, &response, "halo");
+    let fill = if pressed(&response) {
+        pal.glass(PRESSED)
+    } else if on {
+        pal.glass(SELECTED)
+    } else {
+        pal.glass(HALO * hover)
+    };
+    if fill.a() > 0 {
+        ui.painter().rect_filled(rect, 10, fill);
+    }
+    let color = if on {
+        cx.lift()
+    } else if response.hovered() {
+        pal.text
+    } else {
+        pal.dim
+    };
+    icons::paint_at(ui, rect, face.icon, face.glyph, color);
+    response.on_hover_text(face.label)
+}
+
+/// The source rectangle that fills `dst` without distortion: the image is
+/// scaled to cover and cropped in the middle.
+fn cover_uv(dst: egui::Vec2, src: egui::Vec2) -> Rect {
+    let unit = Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0));
+    if dst.x <= 0.0 || dst.y <= 0.0 || src.x <= 0.0 || src.y <= 0.0 {
+        return unit;
+    }
+    let (dst_ar, src_ar) = (dst.x / dst.y, src.x / src.y);
+    if src_ar > dst_ar {
+        let w = dst_ar / src_ar;
+        Rect::from_min_max(
+            egui::pos2((1.0 - w) / 2.0, 0.0),
+            egui::pos2((1.0 + w) / 2.0, 1.0),
+        )
+    } else {
+        let h = src_ar / dst_ar;
+        Rect::from_min_max(
+            egui::pos2(0.0, (1.0 - h) / 2.0),
+            egui::pos2(1.0, (1.0 + h) / 2.0),
+        )
+    }
+}
+
+/// Draws a cover so it fills `rect`, cropped in the middle, with corners of
+/// `radius` points. Without a texture it draws an input-coloured block.
+pub fn cover(ui: &mut Ui, cx: &Cx, rect: Rect, texture: Option<TextureHandle>, radius: u8) {
+    match texture {
+        Some(texture) => {
+            let uv = cover_uv(rect.size(), texture.resolution_vec2());
+            let image = Image::from_texture(SizedTexture::from_handle(&texture))
+                .uv(uv)
+                .corner_radius(radius);
+            let _ = ui.put(rect, image);
+        }
+        None => {
+            ui.painter()
+                .rect_filled(rect, radius, cx.palette.glass(INPUT));
+        }
+    }
+}
+
+/// A round profile picture.
+pub fn avatar(ui: &mut Ui, cx: &Cx, rect: Rect, texture: Option<TextureHandle>) {
+    cover(ui, cx, rect, texture, (rect.width() / 2.0) as u8);
+}
+
+/// A placeholder block in the shape of content that is still loading.
+pub fn skeleton(ui: &Ui, cx: &Cx, rect: Rect) {
+    ui.painter()
+        .rect_filled(rect, size::CARD_RADIUS, cx.palette.glass(INPUT));
+}
+
+/// A hairline between groups.
+pub fn divider(ui: &Ui, cx: &Cx, x_range: egui::Rangef, y: f32) {
+    ui.painter()
+        .hline(x_range, y, egui::Stroke::new(1.0, cx.palette.divider()));
+}
+
+/// A link look: a faint rule that turns solid under the pointer.
+fn underline(ui: &Ui, rect: Rect, hovered: bool, color: Color32) {
+    let alpha = if hovered { 1.0 } else { 0.35 };
+    let y = rect.bottom() + 1.0;
+    ui.painter().rect_filled(
+        Rect::from_min_max(
+            egui::pos2(rect.left(), y),
+            egui::pos2(rect.right(), y + 1.0),
+        ),
+        0.5,
+        color.gamma_multiply(alpha),
+    );
+}
+
+/// What the user did to a card.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CardOut {
+    /// The cover was clicked: play the playlist, album or mix.
+    pub play: bool,
+    /// The text was clicked: open it.
+    pub open: bool,
+    pub menu: bool,
+}
+
+/// Height of a card's text block below its cover: two title lines, a gap,
+/// one subtitle line.
+pub const CARD_TEXT_H: f32 = 57.0;
+
+/// A grid card: a square cover with a two-line title and a one-line subtitle.
+/// Hovering lays a glass pill over the whole card and raises a play button
+/// on the cover. `width` is the cell width.
+pub fn card(
+    ui: &mut Ui,
+    cx: &Cx,
+    texture: Option<TextureHandle>,
+    title: &str,
+    subtitle: &str,
+    width: f32,
+) -> CardOut {
+    let pal = &cx.palette;
+    let cover_rect = Rect::from_min_size(ui.cursor().min, egui::vec2(width, width));
+    let rect = Rect::from_min_size(cover_rect.min, egui::vec2(width, width + CARD_TEXT_H));
+    let response = ui.allocate_rect(rect, Sense::click());
+    let hover = hover_fade(ui, cx, &response, "hover");
+    if hover > 0.001 {
+        ui.painter().rect_filled(
+            rect.expand2(egui::vec2(8.0, 6.0)),
+            size::CARD_RADIUS,
+            pal.glass(HOVER * hover),
+        );
+    }
+    cover(ui, cx, cover_rect, texture, size::CARD_RADIUS);
+
+    if hover > 0.001 {
+        let side = 44.0;
+        let center = egui::pos2(
+            cover_rect.right() - 12.0 - side / 2.0,
+            cover_rect.bottom() - 12.0 - side / 2.0 + 6.0 * (1.0 - hover),
+        );
+        ui.painter()
+            .circle_filled(center, side / 2.0, pal.primary.gamma_multiply(hover));
+        let glyph = Rect::from_center_size(center + egui::vec2(1.5, 0.0), egui::vec2(18.0, 18.0));
+        icons::paint_at(
+            ui,
+            glyph,
+            Icon::Play,
+            18.0,
+            pal.on_primary.gamma_multiply(hover),
+        );
+    }
+
+    let title_rect = text::block_at(
+        ui,
+        Role::Title,
+        title,
+        pal.text,
+        egui::pos2(cover_rect.left(), cover_rect.bottom() + 8.0),
+        width,
+        2,
+    );
+    text::line_at(
+        ui,
+        Role::Small,
+        subtitle,
+        pal.dim,
+        egui::pos2(cover_rect.left(), title_rect.bottom() + 1.0),
+        width,
+    );
+
+    let mut out = CardOut::default();
+    if response.clicked() {
+        let on_cover = response
+            .hover_pos()
+            .is_some_and(|pos| cover_rect.contains(pos));
+        out.play = on_cover;
+        out.open = !on_cover;
+    }
+    out.menu = response.secondary_clicked();
+    out
+}
+
+/// One track of a list, as drawn by [`track_row`].
+#[derive(Clone, PartialEq)]
+pub struct Row<'a> {
+    pub title: &'a str,
+    pub artist: &'a str,
+    pub album: Option<&'a str>,
+    pub duration: Option<Duration>,
+    pub explicit: bool,
+    /// The track that is loaded, playing or not.
+    pub current: bool,
+    pub playing: bool,
+    pub cover: Option<TextureHandle>,
+}
+
+/// What the user did to a track row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RowOut {
+    /// Play from here: a click on the row or on its play badge.
+    pub play: bool,
+    /// A click on the title: open the album.
+    pub album: bool,
+    /// A click on the artist: open the artist page.
+    pub artist: bool,
+    /// A right click, or a click on the menu button.
+    pub menu: bool,
+}
+
+/// A 56 point track row: index or play badge, thumb, title over artist, an
+/// optional album column, duration and a menu button. A click plays, a click
+/// on the title opens the album, a click on the artist opens the artist.
+pub fn track_row(
+    ui: &mut Ui,
+    cx: &Cx,
+    number: usize,
+    row: &Row<'_>,
+    width: f32,
+    album_column: bool,
+) -> RowOut {
+    let pal = &cx.palette;
+    let rect = Rect::from_min_size(ui.cursor().min, egui::vec2(width, size::ROW));
+    let whole = ui.allocate_rect(rect, Sense::click());
+    let id = whole.id;
+    let hover = hover_fade(ui, cx, &whole, "hover");
+    if hover > 0.001 {
+        ui.painter().rect_filled(rect, 6, pal.glass(HOVER * hover));
+    }
+
+    let mut x = rect.left() + 16.0;
+    let mid = rect.center().y;
+
+    let lead = Rect::from_min_size(egui::pos2(x, mid - 11.0), egui::vec2(22.0, 22.0));
+    let play = ui.interact(lead, id.with("play"), Sense::click());
+    if row.current {
+        equalizer_at(ui, cx, lead, row.playing);
+    } else if whole.hovered() {
+        icons::paint_at(ui, lead, Icon::Play, 15.0, pal.text);
+    } else {
+        text::line_centred_on(
+            ui,
+            Role::Small,
+            &number.to_string(),
+            pal.faint,
+            lead.center(),
+            22.0,
+        );
+    }
+    x += 22.0 + 12.0;
+
+    let thumb = Rect::from_center_size(
+        egui::pos2(x + size::THUMB / 2.0, mid),
+        egui::vec2(size::THUMB, size::THUMB),
+    );
+    cover(ui, cx, thumb, row.cover.clone(), size::THUMB_RADIUS);
+    x += size::THUMB + 12.0;
+
+    let right_pad = 12.0;
+    let (duration_w, menu_w) = (44.0, size::ICON_BUTTON);
+    let album_w = if album_column {
+        (width * 0.24).clamp(110.0, 240.0)
+    } else {
+        0.0
+    };
+    let menu_left = rect.right() - right_pad - menu_w;
+    let duration_left = menu_left - 8.0 - duration_w;
+    let album_left = duration_left - 8.0 - album_w;
+    let text_w = (album_left - x).max(0.0);
+
+    let (title_h, small_h) = (
+        text::line_height(ui, Role::Title),
+        text::line_height(ui, Role::Small),
+    );
+    let stack = (title_h + small_h) / 4.0;
+    let title_color = if row.current { cx.lift() } else { pal.text };
+    let title_rect = text::line_centred_on(
+        ui,
+        Role::Title,
+        row.title,
+        title_color,
+        egui::pos2(x, mid - stack + title_h / 2.0),
+        text_w,
+    );
+    let title_hit = ui.interact(
+        title_rect.expand2(egui::vec2(0.0, 3.0)),
+        id.with("title"),
+        Sense::click(),
+    );
+    underline(ui, title_rect, title_hit.hovered(), title_color);
+
+    let artist_mid = mid - stack + title_h + small_h / 2.0;
+    let mut artist_x = x;
+    if row.explicit {
+        let badge = Rect::from_center_size(egui::pos2(x + 7.0, artist_mid), egui::vec2(14.0, 14.0));
+        ui.painter().rect(
+            badge,
+            2,
+            Color32::TRANSPARENT,
+            egui::Stroke::new(1.0, pal.faint),
+            egui::StrokeKind::Middle,
+        );
+        ui.painter().text(
+            badge.center(),
+            egui::Align2::CENTER_CENTER,
+            "E",
+            egui::FontId::new(
+                9.0,
+                egui::FontFamily::Name(crate::theme::INTER_SEMIBOLD.into()),
+            ),
+            pal.dim,
+        );
+        artist_x += 19.0;
+    }
+    let artist_rect = text::line_centred_on(
+        ui,
+        Role::Small,
+        row.artist,
+        pal.dim,
+        egui::pos2(artist_x, artist_mid),
+        album_left - artist_x,
+    );
+    let artist_hit = ui.interact(
+        artist_rect.expand2(egui::vec2(0.0, 3.0)),
+        id.with("artist"),
+        Sense::click(),
+    );
+    underline(ui, artist_rect, artist_hit.hovered(), pal.text);
+
+    let mut album_clicked = false;
+    if album_column && let Some(album) = row.album {
+        let column = Rect::from_min_size(
+            egui::pos2(album_left, rect.top()),
+            egui::vec2(album_w, size::ROW),
+        );
+        let shown = text::line_in(ui, Role::Small, album, pal.dim, column);
+        let hit = ui.interact(
+            shown.expand2(egui::vec2(0.0, 3.0)),
+            id.with("album"),
+            Sense::click(),
+        );
+        underline(ui, shown, hit.hovered(), pal.text);
+        album_clicked = hit.clicked();
+    }
+
+    if let Some(duration) = row.duration {
+        let label = format_time(duration);
+        let w = text::width(ui, Role::Time, &label);
+        let time_h = text::line_height(ui, Role::Time);
+        text::line_at(
+            ui,
+            Role::Time,
+            &label,
+            pal.dim,
+            egui::pos2(duration_left + duration_w - w, mid - time_h / 2.0),
+            w.max(1.0),
+        );
+    }
+
+    let menu_rect = Rect::from_min_size(
+        egui::pos2(menu_left, mid - size::ICON_BUTTON / 2.0),
+        egui::vec2(menu_w, size::ICON_BUTTON),
+    );
+    let menu = ui.interact(menu_rect, id.with("menu"), Sense::click());
+    let menu_hover = hover_fade(ui, cx, &menu, "halo");
+    if menu_hover > 0.001 {
+        ui.painter()
+            .rect_filled(menu_rect, 10, pal.glass(HALO * menu_hover));
+    }
+    let menu_color = if menu.hovered() { pal.text } else { pal.faint };
+    icons::paint_at(ui, menu_rect, Icon::Ellipsis, 18.0, menu_color);
+
+    RowOut {
+        play: whole.clicked() || play.clicked(),
+        album: title_hit.clicked() || album_clicked,
+        artist: artist_hit.clicked(),
+        menu: whole.secondary_clicked() || menu.clicked(),
+    }
+}
+
+/// Three bars in the accent colour. They move while `playing`; the caller
+/// must be repainting for that.
+pub fn equalizer_at(ui: &Ui, cx: &Cx, rect: Rect, playing: bool) {
+    let now = ui.ctx().input(|i| i.time) as f32;
+    let color = cx.lift();
+    let (bar, gap) = (3.0, 2.0);
+    let total = 3.0 * bar + 2.0 * gap;
+    let mut x = rect.center().x - total / 2.0;
+    for (speed, phase) in [(5.1, 0.0), (7.3, 1.7), (6.2, 3.1)] {
+        let wave = if playing {
+            0.5 + 0.5 * (now * speed + phase).sin()
+        } else {
+            0.45
+        };
+        let bars = Rect::from_center_size(
+            egui::pos2(x + bar / 2.0, rect.center().y),
+            egui::vec2(bar, 5.0 + 11.0 * wave),
+        );
+        ui.painter().rect_filled(bars, 1.5, color);
+        x += bar + gap;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cover_is_cropped_in_the_middle_to_fill_its_slot() {
+        let wide_source = cover_uv(egui::vec2(100.0, 100.0), egui::vec2(200.0, 100.0));
+        assert_eq!(
+            wide_source,
+            Rect::from_min_max(egui::pos2(0.25, 0.0), egui::pos2(0.75, 1.0))
+        );
+
+        let tall_source = cover_uv(egui::vec2(100.0, 100.0), egui::vec2(100.0, 200.0));
+        assert_eq!(
+            tall_source,
+            Rect::from_min_max(egui::pos2(0.0, 0.25), egui::pos2(1.0, 0.75))
+        );
+
+        let same = cover_uv(egui::vec2(100.0, 100.0), egui::vec2(300.0, 300.0));
+        assert_eq!(same, Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)));
+
+        assert_eq!(
+            cover_uv(egui::vec2(0.0, 10.0), egui::vec2(10.0, 10.0)).width(),
+            1.0
+        );
+        assert_eq!(
+            cover_uv(egui::vec2(10.0, 10.0), egui::vec2(0.0, 0.0)).width(),
+            1.0
+        );
+    }
+}

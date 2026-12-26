@@ -7,6 +7,7 @@ members = [
     "crates/fastube-audio",
     "crates/fastube-proto",
     "crates/fastube-sync",
+    "crates/fastube-ui",
     "crates/fastube-app",
 ]
 
