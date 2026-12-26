@@ -46,6 +46,8 @@ impl Panel {
 pub struct UiState {
     pub panel: Panel,
     pub devices_open: bool,
+    /// The jam room's QR code is shown over the whole window.
+    pub jam_qr: bool,
     pub settings: Option<SettingsPane>,
 }
 
@@ -155,6 +157,7 @@ impl Shell {
         };
 
         let mut actions = std::mem::take(&mut self.actions);
+        actions.extend(shortcuts(&ctx, &self.state));
         {
             let cx = Cx::new(prefs.theme, accent, model.perf.reduce_motion);
             let geometry = frame_geometry(&ctx, root.max_rect(), &self.state, model);
@@ -214,6 +217,13 @@ impl Shell {
 
             CentralPanel::no_frame().show(root, |ui| content(ui, &mut pass, &geometry));
 
+            if self.state.devices_open {
+                crate::devices::popover(root, &mut pass, &geometry);
+            }
+            if self.state.jam_qr {
+                crate::devices::jam_qr(root, &mut pass, &geometry);
+            }
+
             resize_borders(root, geometry.window);
             if self.accent.animating() || geometry.moving() {
                 ctx.request_repaint();
@@ -221,6 +231,37 @@ impl Shell {
         }
         actions
     }
+}
+
+/// Keys that work anywhere, as long as no text field has the cursor: Q and L
+/// switch the right panel (the other key swaps panels), Escape closes what is
+/// open, innermost first.
+fn shortcuts(ctx: &egui::Context, state: &UiState) -> Vec<Action> {
+    let mut out = Vec::new();
+    if ctx.memory(|memory| memory.focused().is_some()) {
+        return out;
+    }
+    let pressed = |key: egui::Key| ctx.input(|i| i.key_pressed(key));
+    if state.jam_qr {
+        if pressed(egui::Key::Escape) {
+            out.push(Action::HideJamQr);
+        }
+        return out;
+    }
+    if pressed(egui::Key::Q) {
+        out.push(Action::ToggleQueue);
+    }
+    if pressed(egui::Key::L) {
+        out.push(Action::ToggleLyrics);
+    }
+    if pressed(egui::Key::Escape) {
+        if state.devices_open || state.settings.is_some() {
+            out.push(Action::CloseOverlay);
+        } else if state.panel != Panel::None {
+            out.push(Action::ClosePanel);
+        }
+    }
+    out
 }
 
 fn frame_geometry(ctx: &egui::Context, window: Rect, state: &UiState, model: &Model) -> Geometry {
@@ -420,7 +461,7 @@ fn queue_panel(ui: &mut Ui, p: &mut Pass) {
                                 cover: texture,
                             },
                             width,
-                            false,
+                            true,
                         );
                         if out.play {
                             p.actions.push(Action::TogglePlay);
@@ -447,7 +488,7 @@ fn queue_panel(ui: &mut Ui, p: &mut Pass) {
                                     cover: texture,
                                 },
                                 width,
-                                false,
+                                true,
                             );
                             if out.play {
                                 p.actions.push(Action::JumpTo(index));

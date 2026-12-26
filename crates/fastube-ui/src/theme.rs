@@ -181,6 +181,7 @@ pub enum Role {
     LyricsActive,
     FsTitle,
     FsArtist,
+    Code,
 }
 
 impl Role {
@@ -210,6 +211,7 @@ impl Role {
             Role::LyricsActive => "lyrics active line",
             Role::FsTitle => "fullscreen title",
             Role::FsArtist => "fullscreen artist",
+            Role::Code => "jam code",
         }
     }
 
@@ -238,6 +240,7 @@ impl Role {
             Role::LyricsActive => (40.0, INTER_SEMIBOLD),
             Role::FsTitle => (20.0, INTER_SEMIBOLD),
             Role::FsArtist => (14.0, INTER),
+            Role::Code => (20.0, INTER_SEMIBOLD),
         };
         FontId::new(size, FontFamily::Name(family.into()))
     }
@@ -395,7 +398,7 @@ mod tests {
         assert_eq!(sorted.len(), names.len());
     }
 
-    const ALL: [Role; 24] = [
+    const ALL: [Role; 25] = [
         Role::ArtistName,
         Role::PageTitle,
         Role::Heading,
@@ -420,5 +423,6 @@ mod tests {
         Role::LyricsActive,
         Role::FsTitle,
         Role::FsArtist,
+        Role::Code,
     ];
 }

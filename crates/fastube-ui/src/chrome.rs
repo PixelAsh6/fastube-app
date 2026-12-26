@@ -136,16 +136,24 @@ fn search_field(ui: &mut Ui, p: &mut Pass, rect: Rect) {
     }
 }
 
+/// The account picture in the notch: as tall as the window buttons beside
+/// it, and round.
+const NOTCH_AVATAR: f32 = 24.0;
+/// The notch's width. The picture and the divider sit close to the buttons,
+/// so the notch is no wider than it needs to be.
+const NOTCH_W: f32 = 4.0 + NOTCH_AVATAR + 8.0 + 1.0 + 4.0 + 3.0 * 30.0 + 2.0 * 2.0 + 2.0;
+
 /// The notch hanging from the top edge: the account, then minimise,
 /// maximise and close. 32 points high, bottom corners 14, black at 42%.
 fn notch(ui: &mut Ui, p: &mut Pass, row: Rect) {
     let cx = p.cx;
     let pal = cx.palette;
     let (button_w, button_h, gap) = (30.0, 24.0, 2.0);
-    let width = 3.0 + 8.0 + 22.0 + 8.0 + 1.0 + 8.0 + 3.0 * button_w + 2.0 * gap + 8.0 + 3.0;
+    let width = NOTCH_W;
+    // Flush in the window's corner.
     let rect = Rect::from_min_max(
-        egui::pos2(row.right() - 8.0 - width, row.top()),
-        egui::pos2(row.right() - 8.0, row.top() + size::NOTCH_H),
+        egui::pos2(row.right() - width, row.top()),
+        egui::pos2(row.right(), row.top() + size::NOTCH_H),
     );
     ui.painter().rect(
         rect,
@@ -162,8 +170,8 @@ fn notch(ui: &mut Ui, p: &mut Pass, row: Rect) {
     let mid = rect.center().y;
 
     let avatar_rect = Rect::from_center_size(
-        egui::pos2(rect.left() + 3.0 + 8.0 + 11.0, mid),
-        egui::vec2(22.0, 22.0),
+        egui::pos2(rect.left() + 4.0 + NOTCH_AVATAR / 2.0, mid),
+        egui::vec2(NOTCH_AVATAR, NOTCH_AVATAR),
     );
     let account_hit = ui.interact(avatar_rect, Id::unique("account"), Sense::click());
     let avatar_cover = p
@@ -171,7 +179,7 @@ fn notch(ui: &mut Ui, p: &mut Pass, row: Rect) {
         .account
         .as_ref()
         .and_then(|account| account.avatar.as_ref());
-    let texture = cover(&p.ctx, p.art, avatar_cover, 22.0);
+    let texture = cover(&p.ctx, p.art, avatar_cover, NOTCH_AVATAR);
     widgets::avatar(ui, &cx, avatar_rect, texture);
     if account_hit.clicked() {
         p.actions
@@ -185,7 +193,7 @@ fn notch(ui: &mut Ui, p: &mut Pass, row: Rect) {
     );
 
     let ctx = ui.ctx().clone();
-    let mut x = rect.right() - 3.0 - 3.0 * button_w - 2.0 * gap;
+    let mut x = rect.right() - 2.0 - 3.0 * button_w - 2.0 * gap;
     let button = |ui: &mut Ui,
                   x: f32,
                   salt: &'static str,
@@ -338,10 +346,12 @@ pub(crate) fn title_row(ui: &mut Ui, p: &mut Pass, g: &Geometry) {
     }
     x += 36.0 + 6.0;
 
-    // The notch is 155 wide and ends 8 points short of the right edge; the
-    // search pill keeps clear of it.
-    let notch_w = 155.0;
-    let notch_right = row.right() - 8.0;
+    // The search pill keeps clear of the notch, which sits in the corner.
+    let notch_w = NOTCH_W;
+    let notch_right = row.right();
+    // An open panel writes its heading at its left edge, so the pill keeps
+    // clear of that too.
+    let panel_left = g.window.right() - g.panel_target - 16.0;
     if let Some(heading) = p.panel.heading() {
         let heading_rect = Rect::from_min_size(
             egui::pos2(g.window.right() - g.panel_target + 16.0, row.top()),
@@ -349,7 +359,9 @@ pub(crate) fn title_row(ui: &mut Ui, p: &mut Pass, g: &Geometry) {
         );
         text::line_in(ui, Role::NavSelected, heading, pal.text, heading_rect);
     }
-    let search_right = (x + size::SEARCH_MAX_W).min(notch_right - notch_w - 16.0);
+    let search_right = (x + size::SEARCH_MAX_W)
+        .min(notch_right - notch_w - 16.0)
+        .min(panel_left);
     let search = Rect::from_min_size(
         egui::pos2(x, row.center().y - size::SEARCH_H / 2.0),
         egui::vec2((search_right - x).max(80.0), size::SEARCH_H),
@@ -481,16 +493,21 @@ fn playlist_row(ui: &mut Ui, p: &mut Pass, row: Rect, playlist_index: usize, exp
                 mix(pal.dim, pal.text, hover),
                 title_rect,
             );
-            ui.painter().rect_filled(
-                Rect::from_min_max(
-                    egui::pos2(shown.left(), shown.bottom() + 1.0),
-                    egui::pos2(shown.right(), shown.bottom() + 2.0),
-                ),
-                0.5,
-                pal.text.gamma_multiply(0.25 + 0.65 * hover),
-            );
+            if hover > 0.001 {
+                ui.painter().rect_filled(
+                    Rect::from_min_max(
+                        egui::pos2(shown.left(), shown.bottom() + 1.0),
+                        egui::pos2(shown.right(), shown.bottom() + 2.0),
+                    ),
+                    0.5,
+                    pal.text.gamma_multiply(hover),
+                );
+            }
         }
-        let _ = open.clone().on_hover_text(&playlist.title);
+        let _ = open
+            .clone()
+            .on_hover_text(&playlist.title)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         if play.clicked() {
             p.actions.push(Action::PlayCard {
                 card: Card {
@@ -512,8 +529,9 @@ fn playlist_row(ui: &mut Ui, p: &mut Pass, row: Rect, playlist_index: usize, exp
     });
 }
 
-/// The sidebar: navigation, then the playlist list, with Settings pinned at
-/// the bottom. Collapsed it is a 64 point rail of icons.
+/// The sidebar: navigation, then the playlist list. Collapsed it is a 64
+/// point rail of icons. Settings is reached from the account picture in the
+/// title row, so the sidebar carries no footer.
 pub(crate) fn sidebar(ui: &mut Ui, p: &mut Pass, g: &Geometry) {
     let area = ui.max_rect();
     let expanded = g.sidebar_target > size::RAIL;
@@ -544,10 +562,6 @@ fn sidebar_body(ui: &mut Ui, p: &mut Pass, expanded: bool) {
     let count = p.model.library_playlists.len();
     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
 
-    let footer = Rect::from_min_size(
-        egui::pos2(area.left() + pad, area.bottom() - 8.0 - size::NAV_ITEM),
-        egui::vec2(item_w, size::NAV_ITEM),
-    );
     let mut y = area.top() + 10.0;
     let nav = [
         (Icon::House, "Home", Page::Home, home),
@@ -587,7 +601,7 @@ fn sidebar_body(ui: &mut Ui, p: &mut Pass, expanded: bool) {
 
     let list = Rect::from_min_max(
         egui::pos2(area.left(), y),
-        egui::pos2(area.right(), footer.top() - 6.0),
+        egui::pos2(area.right(), area.bottom() - 6.0),
     );
     ui.scope_builder(
         UiBuilder::new().id_salt("sidebar-list").max_rect(list),
@@ -625,13 +639,6 @@ fn sidebar_body(ui: &mut Ui, p: &mut Pass, expanded: bool) {
                 });
         },
     );
-
-    let rail_footer =
-        Rect::from_center_size(footer.center(), egui::vec2(size::NAV_ITEM, size::NAV_ITEM));
-    let footer = if expanded { footer } else { rail_footer };
-    if nav_item(ui, cx, footer, Icon::Settings, "Settings", expanded, false) {
-        p.actions.push(Action::OpenSettings(None));
-    }
 }
 
 /// The play disc: white in the dark theme, with the pause or play glyph.

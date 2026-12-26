@@ -25,8 +25,12 @@ pub mod size {
     pub const PANEL_RADIUS: u8 = 14;
     pub const MENU_RADIUS: u8 = 14;
     pub const MENU_ROW_RADIUS: u8 = 8;
-    pub const ROW: f32 = 56.0;
-    pub const THUMB: f32 = 40.0;
+    /// A page row: a cover, and three lines of text a little shorter than it.
+    pub const ROW: f32 = 64.0;
+    pub const THUMB: f32 = 52.0;
+    /// A queue row: a cover, and two lines of text.
+    pub const ROW_DENSE: f32 = 56.0;
+    pub const THUMB_DENSE: f32 = 40.0;
     pub const PILL_H: f32 = 38.0;
     pub const CHIP_H: f32 = 34.0;
     pub const SEARCH_H: f32 = 42.0;
@@ -54,6 +58,12 @@ pub mod size {
     pub const AVATAR_BIG: f32 = 110.0;
     pub const RESIZE_BORDER: f32 = 5.0;
     pub const RESIZE_CORNER: f32 = 14.0;
+    /// The devices popover and its rows.
+    pub const POPOVER_W: f32 = 360.0;
+    pub const OUTPUT_ROW: f32 = 32.0;
+    pub const DEVICE_ROW: f32 = 42.0;
+    pub const FIELD_H: f32 = 36.0;
+    pub const QR: f32 = 56.0;
 }
 
 /// How many cells of `cell` points fit in `width` with `gap` between them.

@@ -125,6 +125,23 @@ pub fn line_centred_on(
     rect
 }
 
+/// Paints one elided line so that its centre, both ways, lands on `centre`.
+pub fn line_centred(
+    ui: &Ui,
+    role: Role,
+    text: &str,
+    color: Color32,
+    centre: Pos2,
+    max_width: f32,
+) -> Rect {
+    let painter = ui.painter();
+    let galley = one_line(painter, role.font(), text, color, max_width);
+    let rect = Rect::from_center_size(centre, galley.size());
+    fits(role.name(), rect, ui.clip_rect());
+    painter.galley(rect.min, galley, color);
+    rect
+}
+
 /// Paints one elided line, vertically centred in `rect` and left-aligned.
 pub fn line_in(ui: &Ui, role: Role, text: &str, color: Color32, rect: Rect) -> Rect {
     line_centred_on(

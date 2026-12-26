@@ -4,7 +4,8 @@
 //! Run it with `cargo run -p fastube-ui --example design_lab`.
 
 use eframe::egui;
-use fastube_core::model::{Model, UiTheme, sample_model};
+use fastube_core::action::{Action, SessionCommand};
+use fastube_core::model::{JamStatus, Model, UiTheme, sample_model};
 use fastube_ui::lab;
 use fastube_ui::pages;
 use fastube_ui::shell::{Panel, Shell};
@@ -43,11 +44,15 @@ impl LabApp {
         if !self.controls_open {
             return;
         }
-        egui::Window::new("Design lab")
+        // Pinned above the player bar on the left, so it covers neither a page
+        // heading nor the devices popover, which opens on the right. F1 hides
+        // it for an unobstructed look.
+        egui::Window::new("Design lab (F1 hides this)")
             .id(egui::Id::unique("design-lab"))
+            .open(&mut self.controls_open)
             .collapsible(false)
             .resizable(false)
-            .default_pos(egui::pos2(96.0, 96.0))
+            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(16.0, -102.0))
             .show(ctx, |ui| {
                 ui.label(egui::RichText::new("Theme").strong());
                 ui.horizontal(|ui| {
@@ -71,6 +76,23 @@ impl LabApp {
                     _ => Panel::None,
                 };
                 self.shell.state.devices_open = devices;
+
+                // Both looks of the listen-together card: no room, and a room.
+                let started = self.model.devices.jam.status == JamStatus::In;
+                let mut jam = started;
+                ui.checkbox(&mut jam, "Jam started");
+                if jam != started {
+                    let command = if jam {
+                        SessionCommand::Host
+                    } else {
+                        SessionCommand::Leave
+                    };
+                    lab::apply(
+                        &mut self.model,
+                        &mut self.shell.state,
+                        &Action::Session(command),
+                    );
+                }
 
                 ui.label(egui::RichText::new("Window").strong());
                 ui.horizontal_wrapped(|ui| {
@@ -107,6 +129,10 @@ impl eframe::App for LabApp {
             self.shown_theme = Some(theme);
         }
 
+        if ui.ctx().input(|i| i.key_pressed(egui::Key::F1)) {
+            self.controls_open = !self.controls_open;
+        }
+
         let actions = self.shell.draw(ui, &self.model, &mut pages::home);
         if !actions.is_empty() {
             for action in &actions {
@@ -119,6 +145,16 @@ impl eframe::App for LabApp {
             self.last.drain(..extra);
         }
         self.controls(ui.ctx());
+        if !self.controls_open {
+            // Where the controls went.
+            ui.painter().text(
+                egui::pos2(ui.max_rect().left() + 16.0, ui.max_rect().bottom() - 102.0),
+                egui::Align2::LEFT_BOTTOM,
+                "F1: design lab controls",
+                egui::FontId::new(13.0, egui::FontFamily::Proportional),
+                ui.visuals().text_color(),
+            );
+        }
     }
 }
 

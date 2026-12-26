@@ -1,11 +1,15 @@
 //! The design lab's stand-in for the app: what each action does to the
 //! sample model, so the lab reacts without audio or a network behind it.
 //!
-//! Nothing here touches an account. Rating, playlist, download and session
-//! actions are accepted and ignored.
+//! Nothing here touches an account. Rating, playlist and download actions
+//! are accepted and ignored. Session actions run a built-in demo session, the
+//! way the app will until the relay phase.
 
-use fastube_core::action::{Action, Setting, SettingsPane};
-use fastube_core::model::{Model, Page, Toast, ToastAction};
+use fastube_core::action::{Action, SessionCommand, Setting, SettingsPane};
+use fastube_core::model::{
+    Device, DeviceKind, DeviceRole, JamMode, JamPermissions, JamStatus, Member, Model, Page, Room,
+    Toast, ToastAction,
+};
 use fastube_core::queue::Repeat;
 
 use crate::shell::{Panel, UiState};
@@ -41,8 +45,11 @@ pub fn apply(model: &mut Model, state: &mut UiState, action: &Action) {
         Action::ToggleDevices => state.devices_open = !state.devices_open,
         Action::CloseOverlay => {
             state.devices_open = false;
+            state.jam_qr = false;
             state.settings = None;
         }
+        Action::ShowJamQr => state.jam_qr = true,
+        Action::HideJamQr => state.jam_qr = false,
         Action::OpenSettings(pane) => {
             state.settings = Some(pane.unwrap_or(SettingsPane::Appearance));
         }
@@ -84,6 +91,8 @@ pub fn apply(model: &mut Model, state: &mut UiState, action: &Action) {
             Setting::SidebarWidth(width) => model.prefs.sidebar_width = *width,
             _ => {}
         },
+        Action::SelectOutput(id) => model.devices.active_output = Some(id.clone()),
+        Action::Session(command) => session(model, command),
         // Back, forward and reload need a history the lab does not keep.
         Action::Back | Action::Forward | Action::Reload => {}
         _ => {}
@@ -101,4 +110,218 @@ fn jump(model: &mut Model, index: usize) {
     }
     model.player.current = Some(next);
     model.player.position = std::time::Duration::ZERO;
+}
+
+/// Runs the built-in demo session: outputs, Connect and Jam change the
+/// sample model the way a real session provider would answer.
+fn session(model: &mut Model, command: &SessionCommand) {
+    let devices = &mut model.devices;
+    match command {
+        SessionCommand::SetName(name) => devices.jam.your_name = name.clone(),
+        SessionCommand::SetJoinCode(code) => {
+            let code = code.trim().to_uppercase();
+            devices.jam.join_code = code.chars().take(6).collect();
+        }
+        SessionCommand::Host => {
+            // A code from the clock, so two rooms started apart differ.
+            let seconds = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs());
+            let code = format!("{:06X}", seconds.wrapping_mul(2_654_435_761) & 0xFF_FFFF);
+            let you = you_member(&devices.jam.your_name, true);
+            devices.jam.status = JamStatus::In;
+            devices.jam.room = Some(Room {
+                invite_url: format!("fastube://jam?c={code}"),
+                code,
+                is_host: true,
+                mode: JamMode::Party,
+                permissions: JamPermissions {
+                    add_songs: true,
+                    control_playback: true,
+                },
+                members: vec![you],
+            });
+        }
+        SessionCommand::Join(code) => {
+            let code = code.trim().to_uppercase();
+            devices.jam.join_code = code.clone();
+            let you = you_member(&devices.jam.your_name, false);
+            devices.jam.status = JamStatus::In;
+            devices.jam.room = Some(Room {
+                invite_url: format!("fastube://jam?c={code}"),
+                code,
+                is_host: false,
+                mode: JamMode::Party,
+                permissions: JamPermissions::default(),
+                members: vec![
+                    Member {
+                        id: "host".into(),
+                        name: "Dana".into(),
+                        avatar: Some("lab://avatar/dana".into()),
+                        is_host: true,
+                        is_you: false,
+                    },
+                    you,
+                    Member {
+                        id: "guest".into(),
+                        name: "Ravi".into(),
+                        avatar: Some("lab://avatar/ravi".into()),
+                        is_host: false,
+                        is_you: false,
+                    },
+                ],
+            });
+        }
+        SessionCommand::Leave => {
+            devices.jam.status = JamStatus::Out;
+            devices.jam.room = None;
+        }
+        SessionCommand::SetMode(mode) => {
+            if let Some(room) = devices.jam.room.as_mut() {
+                room.mode = *mode;
+            }
+        }
+        SessionCommand::SetPermissions(permissions) => {
+            if let Some(room) = devices.jam.room.as_mut() {
+                room.permissions = permissions.clone();
+            }
+        }
+        SessionCommand::PlayHere(id) => {
+            let known = id == "this-pc" || devices.connect.iter().any(|device| &device.id == id);
+            if known {
+                for device in &mut devices.connect {
+                    device.role = if &device.id == id {
+                        DeviceRole::Speaker
+                    } else {
+                        DeviceRole::Remote
+                    };
+                }
+            }
+        }
+        SessionCommand::StartPairing => {
+            // The demo finds one phone the first time it is asked.
+            if devices.connect.iter().all(|device| device.id != "phone2") {
+                devices.connect.push(Device {
+                    id: "phone2".into(),
+                    name: "Pixel 8 Pro".into(),
+                    kind: DeviceKind::Phone,
+                    role: DeviceRole::Remote,
+                    avatar: None,
+                });
+            }
+        }
+    }
+}
+
+/// The member row that stands for the user.
+fn you_member(name: &str, host: bool) -> Member {
+    Member {
+        id: "me".into(),
+        name: if name.trim().is_empty() {
+            "You".into()
+        } else {
+            name.trim().to_owned()
+        },
+        avatar: Some("lab://avatar/me".into()),
+        is_host: host,
+        is_you: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fastube_core::model::sample_model;
+
+    #[test]
+    fn hosting_and_leaving_a_jam_changes_the_room() {
+        let mut model = sample_model();
+        let mut state = UiState::default();
+        let mut run = |model: &mut Model, command: SessionCommand| {
+            apply(model, &mut state, &Action::Session(command));
+        };
+
+        run(&mut model, SessionCommand::Leave);
+        assert_eq!(model.devices.jam.status, JamStatus::Out);
+        assert!(model.devices.jam.room.is_none());
+
+        run(&mut model, SessionCommand::Host);
+        assert_eq!(model.devices.jam.status, JamStatus::In);
+        let room = model
+            .devices
+            .jam
+            .room
+            .as_ref()
+            .expect("hosting opens a room");
+        assert!(room.is_host);
+        assert_eq!(room.code.len(), 6);
+        assert_eq!(room.members.len(), 1);
+        assert!(room.members[0].is_you);
+    }
+
+    #[test]
+    fn play_here_moves_the_speaker_role() {
+        let mut model = sample_model();
+        let mut state = UiState::default();
+        let role = |model: &Model, id: &str| {
+            model
+                .devices
+                .connect
+                .iter()
+                .find(|device| device.id == id)
+                .map(|device| device.role)
+        };
+
+        apply(
+            &mut model,
+            &mut state,
+            &Action::Session(SessionCommand::PlayHere("watch".into())),
+        );
+        assert_eq!(role(&model, "watch"), Some(DeviceRole::Speaker));
+        assert_eq!(role(&model, "phone"), Some(DeviceRole::Remote));
+
+        apply(
+            &mut model,
+            &mut state,
+            &Action::Session(SessionCommand::PlayHere("this-pc".into())),
+        );
+        assert_eq!(role(&model, "watch"), Some(DeviceRole::Remote));
+
+        // An id that is not a device changes nothing.
+        apply(
+            &mut model,
+            &mut state,
+            &Action::Session(SessionCommand::PlayHere("nope".into())),
+        );
+        assert_eq!(model.devices.connect.len(), 2);
+    }
+
+    #[test]
+    fn outputs_and_pairing_update_the_device_lists() {
+        let mut model = sample_model();
+        let mut state = UiState::default();
+        apply(
+            &mut model,
+            &mut state,
+            &Action::SelectOutput("wasapi_headphones".into()),
+        );
+        assert_eq!(
+            model.devices.active_output.as_deref(),
+            Some("wasapi_headphones")
+        );
+
+        apply(
+            &mut model,
+            &mut state,
+            &Action::Session(SessionCommand::StartPairing),
+        );
+        assert_eq!(model.devices.connect.len(), 3);
+        // Asking again finds nothing new.
+        apply(
+            &mut model,
+            &mut state,
+            &Action::Session(SessionCommand::StartPairing),
+        );
+        assert_eq!(model.devices.connect.len(), 3);
+    }
 }

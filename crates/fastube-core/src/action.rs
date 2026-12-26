@@ -176,6 +176,10 @@ pub enum Action {
     OpenSettings(Option<SettingsPane>),
     /// Closes the settings sheet, a dialog or the devices popover.
     CloseOverlay,
+    /// Shows the jam room's QR code over the whole window.
+    ShowJamQr,
+    /// Returns from the whole-window QR code to the devices popover.
+    HideJamQr,
 
     // Devices, Connect, Jam
     SelectOutput(String),

@@ -161,6 +161,115 @@ pub fn pill(ui: &mut Ui, cx: &Cx, label: &str, icon: Option<Icon>, fill: Fill) -
     response.accessible_name(label)
 }
 
+/// Width [`pill`] needs for `label` and an optional icon.
+pub fn pill_width(ui: &Ui, label: &str, icon: bool) -> f32 {
+    (32.0 + if icon { 26.0 } else { 0.0 } + text::width(ui, Role::Button, label)).max(64.0)
+}
+
+/// [`pill`] drawn inside a hit area the caller placed, at any height.
+pub fn pill_at(
+    ui: &mut Ui,
+    cx: &Cx,
+    rect: Rect,
+    salt: &'static str,
+    label: &str,
+    icon: Option<Icon>,
+    fill: Fill,
+) -> Response {
+    let response = ui
+        .interact(rect, ui.scope_id().with(salt), Sense::click())
+        .accessible_name(label);
+    let (bg, fg) = fill_for(cx, &response, fill);
+    let mid = rect.center().y;
+    ui.painter().rect_filled(rect, rect.height() / 2.0, bg);
+    let text_w = text::width(ui, Role::Button, label);
+    let icon_w = if icon.is_some() { 26.0 } else { 0.0 };
+    let mut x = rect.left() + (rect.width() - icon_w - text_w) / 2.0;
+    if let Some(icon) = icon {
+        icons::paint_at(
+            ui,
+            Rect::from_center_size(egui::pos2(x + 9.0, mid), egui::vec2(16.0, 16.0)),
+            icon,
+            16.0,
+            fg,
+        );
+        x += 26.0;
+    }
+    text::line_centred_on(
+        ui,
+        Role::Button,
+        label,
+        fg,
+        egui::pos2(x, mid),
+        rect.right() - x,
+    );
+    response.on_hover_text(label)
+}
+
+/// 0 -> 1 as the pointer arrives on `response`, 1 -> 0 as it leaves.
+pub fn hover(ui: &Ui, cx: &Cx, response: &Response) -> f32 {
+    hover_fade(ui, cx, response, "hover")
+}
+
+/// Width [`mode_switch`] needs for its two names.
+pub fn switch_width(ui: &Ui, off: &str, on: &str) -> f32 {
+    text::width(ui, Role::Chip, off).max(text::width(ui, Role::Chip, on)) + 56.0
+}
+
+/// A switch with one name that changes: `names.0` while it is off, `names.1`
+/// while it is on. The knob slides and the name cross-fades as it flips.
+/// Returns the new state when the user flipped it.
+pub fn mode_switch(
+    ui: &mut Ui,
+    cx: &Cx,
+    rect: Rect,
+    salt: &'static str,
+    names: (&str, &str),
+    is_on: bool,
+    enabled: bool,
+) -> Option<bool> {
+    let (off, on) = names;
+    let pal = cx.palette;
+    let response = ui
+        .interact(
+            rect,
+            ui.scope_id().with(salt),
+            if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        )
+        .accessible_name(if is_on { on } else { off });
+    let t = motion::fade(ui.ctx(), response.id, is_on, 0.20, cx.reduce_motion);
+    ui.painter()
+        .rect_filled(rect, rect.height() / 2.0, pal.glass(INPUT));
+    // The knob goes under the name, so the name stays readable while the
+    // knob passes it.
+    let radius = (rect.height() - 10.0) / 2.0;
+    let travel = rect.width() - 10.0 - 2.0 * radius;
+    let knob_x = rect.left() + 5.0 + radius + travel * t;
+    ui.painter()
+        .circle_filled(egui::pos2(knob_x, rect.center().y), radius, pal.primary);
+    text::line_centred(
+        ui,
+        Role::Chip,
+        off,
+        pal.text.gamma_multiply(1.0 - t),
+        rect.center(),
+        rect.width(),
+    );
+    text::line_centred(
+        ui,
+        Role::Chip,
+        on,
+        pal.text.gamma_multiply(t),
+        rect.center(),
+        rect.width(),
+    );
+    (enabled && response.clicked()).then_some(!is_on)
+}
+
 /// A round icon button, 38 points across.
 pub fn round_button(
     ui: &mut Ui,
@@ -197,7 +306,7 @@ pub fn chip(ui: &mut Ui, cx: &Cx, label: &str, selected: bool) -> Response {
     ui.painter()
         .rect_filled(rect, size::CHIP_H / 2.0, pal.glass(alpha));
     let color = mix(pal.dim, pal.text, chosen);
-    text::line_centred_on(ui, Role::Chip, label, color, rect.center(), text_w);
+    text::line_centred(ui, Role::Chip, label, color, rect.center(), text_w);
     response.accessible_name(label)
 }
 
@@ -391,15 +500,18 @@ fn cover_uv(dst: egui::Vec2, src: egui::Vec2) -> Rect {
 }
 
 /// Draws a cover so it fills `rect`, cropped in the middle, with corners of
-/// `radius` points. Without a texture it draws an input-coloured block.
+/// `radius` points. Painted in place: it never moves the layout cursor, so a
+/// cover never pushes the row it sits in. Without a texture it draws an
+/// input-coloured block.
 pub fn cover(ui: &mut Ui, cx: &Cx, rect: Rect, texture: Option<TextureHandle>, radius: u8) {
     match texture {
         Some(texture) => {
             let uv = cover_uv(rect.size(), texture.resolution_vec2());
-            let image = Image::from_texture(SizedTexture::from_handle(&texture))
+            let sized = SizedTexture::new(texture.id(), rect.size());
+            Image::from_texture(sized)
                 .uv(uv)
-                .corner_radius(radius);
-            let _ = ui.put(rect, image);
+                .corner_radius(radius)
+                .paint_at(ui, rect);
         }
         None => {
             ui.painter()
@@ -425,9 +537,12 @@ pub fn divider(ui: &Ui, cx: &Cx, x_range: egui::Rangef, y: f32) {
         .hline(x_range, y, egui::Stroke::new(1.0, cx.palette.divider()));
 }
 
-/// A link look: a faint rule that turns solid under the pointer.
+/// A link look: a rule that appears under the pointer only, so a list of
+/// plain text does not read as a page of links.
 fn underline(ui: &Ui, rect: Rect, hovered: bool, color: Color32) {
-    let alpha = if hovered { 1.0 } else { 0.35 };
+    if !hovered {
+        return;
+    }
     let y = rect.bottom() + 1.0;
     ui.painter().rect_filled(
         Rect::from_min_max(
@@ -435,7 +550,7 @@ fn underline(ui: &Ui, rect: Rect, hovered: bool, color: Color32) {
             egui::pos2(rect.right(), y + 1.0),
         ),
         0.5,
-        color.gamma_multiply(alpha),
+        color,
     );
 }
 
@@ -553,19 +668,34 @@ pub struct RowOut {
     pub menu: bool,
 }
 
-/// A 56 point track row: index or play badge, thumb, title over artist, an
-/// optional album column, duration and a menu button. A click plays, a click
-/// on the title opens the album, a click on the artist opens the artist.
+/// A track row: index or play badge, cover, text, duration and a menu button.
+///
+/// A page row is 64 points with a 52 point cover. Its text is three lines:
+/// the title and, under it, the artist start at the same x on the left; the
+/// album has its own column on the right. Together the lines are a little
+/// shorter than the cover, and the number, the duration and the menu button
+/// sit on the middle line.
+///
+/// A `dense` row is the 56 point one of the queue: title over artist, no
+/// album.
+///
+/// A click plays, a click on the title or the album opens the album, a click
+/// on the artist opens the artist.
 pub fn track_row(
     ui: &mut Ui,
     cx: &Cx,
     number: usize,
     row: &Row<'_>,
     width: f32,
-    album_column: bool,
+    dense: bool,
 ) -> RowOut {
     let pal = &cx.palette;
-    let rect = Rect::from_min_size(ui.cursor().min, egui::vec2(width, size::ROW));
+    let (height, cover_side) = if dense {
+        (size::ROW_DENSE, size::THUMB_DENSE)
+    } else {
+        (size::ROW, size::THUMB)
+    };
+    let rect = Rect::from_min_size(ui.cursor().min, egui::vec2(width, height));
     let whole = ui.allocate_rect(rect, Sense::click());
     let id = whole.id;
     let hover = hover_fade(ui, cx, &whole, "hover");
@@ -576,6 +706,7 @@ pub fn track_row(
     let mut x = rect.left() + 16.0;
     let mid = rect.center().y;
 
+    // The index, a play badge under the pointer, or bars while it plays.
     let lead = Rect::from_min_size(egui::pos2(x, mid - 11.0), egui::vec2(22.0, 22.0));
     let play = ui.interact(lead, id.with("play"), Sense::click());
     if row.current {
@@ -583,7 +714,7 @@ pub fn track_row(
     } else if whole.hovered() {
         icons::paint_at(ui, lead, Icon::Play, 15.0, pal.text);
     } else {
-        text::line_centred_on(
+        text::line_centred(
             ui,
             Role::Small,
             &number.to_string(),
@@ -594,37 +725,59 @@ pub fn track_row(
     }
     x += 22.0 + 12.0;
 
-    let thumb = Rect::from_center_size(
-        egui::pos2(x + size::THUMB / 2.0, mid),
-        egui::vec2(size::THUMB, size::THUMB),
+    let cover_rect = Rect::from_center_size(
+        egui::pos2(x + cover_side / 2.0, mid),
+        egui::vec2(cover_side, cover_side),
     );
-    cover(ui, cx, thumb, row.cover.clone(), size::THUMB_RADIUS);
-    x += size::THUMB + 12.0;
+    cover(ui, cx, cover_rect, row.cover.clone(), size::THUMB_RADIUS);
+    x += cover_side + 12.0;
 
-    let right_pad = 12.0;
     let (duration_w, menu_w) = (44.0, size::ICON_BUTTON);
-    let album_w = if album_column {
-        (width * 0.24).clamp(110.0, 240.0)
-    } else {
-        0.0
-    };
-    let menu_left = rect.right() - right_pad - menu_w;
+    let menu_left = rect.right() - 12.0 - menu_w;
     let duration_left = menu_left - 8.0 - duration_w;
-    let album_left = duration_left - 8.0 - album_w;
-    let text_w = (album_left - x).max(0.0);
+    // The album has its own column, between the text and the duration.
+    let album_w = match (dense, row.album) {
+        (false, Some(_)) => (width * 0.22).clamp(96.0, 220.0),
+        _ => 0.0,
+    };
+    let album_left = duration_left - 12.0 - album_w;
+    let text_right = if album_w > 0.0 {
+        album_left
+    } else {
+        duration_left
+    };
+    let text_w = (text_right - x).max(0.0);
 
+    // Where the centre of each line goes, counted from the row's middle so
+    // the whole stack is centred on it.
     let (title_h, small_h) = (
         text::line_height(ui, Role::Title),
         text::line_height(ui, Role::Small),
     );
-    let stack = (title_h + small_h) / 4.0;
+    let (title_mid, album_mid, artist_mid) = if dense {
+        let stack = (title_h + small_h) / 4.0;
+        (
+            mid - stack + title_h / 2.0,
+            mid,
+            mid + stack - small_h / 2.0,
+        )
+    } else {
+        let top = mid - (title_h + 2.0 * small_h) / 2.0;
+        (
+            top + title_h / 2.0,
+            top + title_h + small_h / 2.0,
+            top + title_h + small_h + small_h / 2.0,
+        )
+    };
+
+    // Line one: the title.
     let title_color = if row.current { cx.lift() } else { pal.text };
     let title_rect = text::line_centred_on(
         ui,
         Role::Title,
         row.title,
         title_color,
-        egui::pos2(x, mid - stack + title_h / 2.0),
+        egui::pos2(x, title_mid),
         text_w,
     );
     let title_hit = ui.interact(
@@ -633,8 +786,32 @@ pub fn track_row(
         Sense::click(),
     );
     underline(ui, title_rect, title_hit.hovered(), title_color);
+    let title_hit = title_hit.on_hover_cursor(egui::CursorIcon::PointingHand);
 
-    let artist_mid = mid - stack + title_h + small_h / 2.0;
+    // Line two: the album, in its column.
+    let mut album_clicked = false;
+    if album_w > 0.0
+        && let Some(album) = row.album
+    {
+        let shown = text::line_centred_on(
+            ui,
+            Role::Small,
+            album,
+            pal.dim,
+            egui::pos2(album_left, album_mid),
+            album_w,
+        );
+        let hit = ui.interact(
+            shown.expand2(egui::vec2(0.0, 3.0)),
+            id.with("album"),
+            Sense::click(),
+        );
+        underline(ui, shown, hit.hovered(), pal.text);
+        let hit = hit.on_hover_cursor(egui::CursorIcon::PointingHand);
+        album_clicked = hit.clicked();
+    }
+
+    // Line three: the artist, behind its badge when the track is explicit.
     let mut artist_x = x;
     if row.explicit {
         let badge = Rect::from_center_size(egui::pos2(x + 7.0, artist_mid), egui::vec2(14.0, 14.0));
@@ -663,7 +840,7 @@ pub fn track_row(
         row.artist,
         pal.dim,
         egui::pos2(artist_x, artist_mid),
-        album_left - artist_x,
+        text_right - artist_x,
     );
     let artist_hit = ui.interact(
         artist_rect.expand2(egui::vec2(0.0, 3.0)),
@@ -671,23 +848,9 @@ pub fn track_row(
         Sense::click(),
     );
     underline(ui, artist_rect, artist_hit.hovered(), pal.text);
+    let artist_hit = artist_hit.on_hover_cursor(egui::CursorIcon::PointingHand);
 
-    let mut album_clicked = false;
-    if album_column && let Some(album) = row.album {
-        let column = Rect::from_min_size(
-            egui::pos2(album_left, rect.top()),
-            egui::vec2(album_w, size::ROW),
-        );
-        let shown = text::line_in(ui, Role::Small, album, pal.dim, column);
-        let hit = ui.interact(
-            shown.expand2(egui::vec2(0.0, 3.0)),
-            id.with("album"),
-            Sense::click(),
-        );
-        underline(ui, shown, hit.hovered(), pal.text);
-        album_clicked = hit.clicked();
-    }
-
+    // The duration and the menu button, on the middle line.
     if let Some(duration) = row.duration {
         let label = format_time(duration);
         let w = text::width(ui, Role::Time, &label);

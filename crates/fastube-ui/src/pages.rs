@@ -1,6 +1,6 @@
 //! Pages. Each one draws into the content area, from the model.
 
-use egui::{Rect, ScrollArea, Ui};
+use egui::{Rect, ScrollArea, Ui, UiBuilder};
 use fastube_core::action::Action;
 use fastube_core::domain::{Card, CardKind, MediaItem, ShelfKind, Track};
 use fastube_core::model::Page;
@@ -14,17 +14,21 @@ use crate::theme::{Cx, Role};
 use crate::widgets::{self, Face};
 
 /// Home: the shelves in server order.
-pub fn home(ui: &mut Ui, p: &mut Pass, g: &Geometry) {
-    // The one width every cell on this page is sized from (layout rule 2).
-    let width = g.content.width() - size::CONTENT_LEFT;
+pub fn home(ui: &mut Ui, p: &mut Pass, _g: &Geometry) {
     ScrollArea::vertical()
         .id_salt("page-home")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            // The one width every cell on this page is sized from, and the x
+            // it starts at (layout rule 2). Both come from the scroll area
+            // itself, so the sidebar's width and a visible scrollbar are
+            // already accounted for.
+            let width = ui.available_width() - size::CONTENT_LEFT;
+            let left = ui.cursor().left() + size::CONTENT_LEFT;
             ui.add_space(size::CONTENT_TOP);
             let count = p.model.home.data().map_or(0, Vec::len);
             for index in 0..count {
-                shelf(ui, p, width, index);
+                shelf(ui, p, left, width, index);
                 ui.add_space(28.0);
             }
             ui.add_space(size::CONTENT_BOTTOM);
@@ -90,13 +94,12 @@ fn grid_card(
 }
 
 /// One shelf: heading with its arrows, then cards, chips or song rows.
-fn shelf(ui: &mut Ui, p: &mut Pass, width: f32, index: usize) {
+fn shelf(ui: &mut Ui, p: &mut Pass, left: f32, width: f32, index: usize) {
     let cx = p.cx;
     let pal = cx.palette;
     let Some(shelf) = p.model.home.data().and_then(|shelves| shelves.get(index)) else {
         return;
     };
-    let left = size::CONTENT_LEFT;
     let right = left + width;
     let top = ui.cursor().top();
 
@@ -117,110 +120,137 @@ fn shelf(ui: &mut Ui, p: &mut Pass, width: f32, index: usize) {
             Face::new("shelf-forward", Icon::ChevronRight, 16.0, "Scroll forward"),
         ),
     ];
-    for (x, face) in arrows {
-        widgets::icon_button_at(
-            ui,
-            &cx,
-            Rect::from_min_size(egui::pos2(x, top - 4.0), egui::vec2(36.0, 36.0)),
-            face,
-            18,
-        );
-    }
+    // Every shelf has the same pair, so the buttons need the shelf in their
+    // IDs.
+    ui.push_id(index, |ui| {
+        for (x, face) in arrows {
+            widgets::icon_button_at(
+                ui,
+                &cx,
+                Rect::from_min_size(egui::pos2(x, top - 4.0), egui::vec2(36.0, 36.0)),
+                face,
+                18,
+            );
+        }
+    });
     ui.add_space(40.0);
 
     let count = shelf.items.len();
     match shelf.kind {
         ShelfKind::Grid | ShelfKind::VideoCards => {
             let cols = layout::grid(width, size::CARD, size::CARD_GAP).max(1);
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(size::CARD_GAP, 0.0);
-                for item in shelf.items.iter().take(count.min(cols)) {
-                    let key = match item {
-                        MediaItem::Card(card) => card.id.as_str(),
-                        MediaItem::Track(track) => track.id.as_str(),
-                    };
-                    ui.push_id(key, |ui| {
-                        let out = grid_card(ui, &p.ctx, p.art, cx, item, size::CARD);
-                        if out.play {
-                            match item {
-                                MediaItem::Card(card) => p.actions.push(Action::PlayCard {
-                                    card: card.clone(),
-                                    shuffle: false,
-                                }),
-                                MediaItem::Track(track) => p.actions.push(Action::Play {
-                                    tracks: vec![track.clone()],
-                                    start: 0,
-                                }),
+            ui.push_id(index, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(size::CARD_GAP, 0.0);
+                    ui.add_space(size::CONTENT_LEFT);
+                    for item in shelf.items.iter().take(count.min(cols)) {
+                        let key = match item {
+                            MediaItem::Card(card) => card.id.as_str(),
+                            MediaItem::Track(track) => track.id.as_str(),
+                        };
+                        ui.push_id(key, |ui| {
+                            let out = grid_card(ui, &p.ctx, p.art, cx, item, size::CARD);
+                            if out.play {
+                                match item {
+                                    MediaItem::Card(card) => p.actions.push(Action::PlayCard {
+                                        card: card.clone(),
+                                        shuffle: false,
+                                    }),
+                                    MediaItem::Track(track) => p.actions.push(Action::Play {
+                                        tracks: vec![track.clone()],
+                                        start: 0,
+                                    }),
+                                }
                             }
-                        }
-                        if out.open
-                            && let Some(page) = item_page(item)
-                        {
-                            p.actions.push(Action::Go(page));
-                        }
-                    });
-                }
+                            if out.open
+                                && let Some(page) = item_page(item)
+                            {
+                                p.actions.push(Action::Go(page));
+                            }
+                        });
+                    }
+                });
             });
         }
         ShelfKind::Chips => {
-            ui.horizontal(|ui| {
-                for item in &shelf.items {
-                    if let MediaItem::Card(card) = item {
-                        widgets::chip(ui, &cx, &card.title, false);
+            ui.push_id(index, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(size::CONTENT_LEFT);
+                    for item in &shelf.items {
+                        if let MediaItem::Card(card) = item {
+                            widgets::chip(ui, &cx, &card.title, false);
+                        }
                     }
-                }
+                });
             });
         }
         _ => {
             let shown = count.min(5);
-            for (row, item) in shelf.items.iter().enumerate().take(shown) {
-                let MediaItem::Track(track) = item else {
-                    continue;
-                };
-                ui.push_id(&track.id, |ui| {
-                    let artists = track.artist_names();
-                    let texture = cover(&p.ctx, p.art, track.cover.as_ref(), 40.0);
-                    let out = widgets::track_row(
-                        ui,
-                        &cx,
-                        row + 1,
-                        &widgets::Row {
-                            title: &track.title,
-                            artist: &artists,
-                            album: track.album.as_ref().map(|album| album.title.as_str()),
-                            duration: track.duration,
-                            explicit: track.explicit,
-                            current: false,
-                            playing: false,
-                            cover: texture,
-                        },
-                        width,
-                        true,
-                    );
-                    // A row click plays the rest of the shelf from here.
-                    if out.play {
-                        let tracks: Vec<Track> = shelf
-                            .items
-                            .iter()
-                            .filter_map(|item| match item {
-                                MediaItem::Track(track) => Some(track.clone()),
-                                MediaItem::Card(_) => None,
+            ui.push_id(index, |ui| {
+                for (row, item) in shelf.items.iter().enumerate().take(shown) {
+                    let MediaItem::Track(track) = item else {
+                        continue;
+                    };
+                    ui.push_id(&track.id, |ui| {
+                        let artists = track.artist_names();
+                        let texture = cover(&p.ctx, p.art, track.cover.as_ref(), size::THUMB);
+                        // Rows keep the page's padding on both sides, like the
+                        // heading and the cards, not only at the sidebar.
+                        let slot = Rect::from_min_size(
+                            egui::pos2(left, ui.cursor().top()),
+                            egui::vec2(width - size::CONTENT_LEFT, size::ROW),
+                        );
+                        let out = ui
+                            .scope_builder(UiBuilder::new().max_rect(slot), |ui| {
+                                widgets::track_row(
+                                    ui,
+                                    &cx,
+                                    row + 1,
+                                    &widgets::Row {
+                                        title: &track.title,
+                                        artist: &artists,
+                                        album: track
+                                            .album
+                                            .as_ref()
+                                            .map(|album| album.title.as_str()),
+                                        duration: track.duration,
+                                        explicit: track.explicit,
+                                        current: false,
+                                        playing: false,
+                                        cover: texture,
+                                    },
+                                    slot.width(),
+                                    false,
+                                )
                             })
-                            .collect();
-                        p.actions.push(Action::Play { tracks, start: row });
-                    }
-                    if out.album
-                        && let Some(id) = track.album.as_ref().and_then(|album| album.id.clone())
-                    {
-                        p.actions.push(Action::Go(Page::Collection { id }));
-                    }
-                    if out.artist
-                        && let Some(id) = track.artists.iter().find_map(|artist| artist.id.clone())
-                    {
-                        p.actions.push(Action::Go(Page::Artist { id }));
-                    }
-                });
-            }
+                            .inner;
+                        // A row click plays the rest of the shelf from here.
+                        if out.play {
+                            let tracks: Vec<Track> = shelf
+                                .items
+                                .iter()
+                                .filter_map(|item| match item {
+                                    MediaItem::Track(track) => Some(track.clone()),
+                                    MediaItem::Card(_) => None,
+                                })
+                                .collect();
+                            p.actions.push(Action::Play { tracks, start: row });
+                        }
+                        if out.album
+                            && let Some(id) =
+                                track.album.as_ref().and_then(|album| album.id.clone())
+                        {
+                            p.actions.push(Action::Go(Page::Collection { id }));
+                        }
+                        if out.artist
+                            && let Some(id) =
+                                track.artists.iter().find_map(|artist| artist.id.clone())
+                        {
+                            p.actions.push(Action::Go(Page::Artist { id }));
+                        }
+                    });
+                }
+            });
         }
     }
 }

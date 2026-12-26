@@ -14,11 +14,13 @@
 //! - [`widgets`]: buttons, pills, chips, cards, rows and the other building blocks.
 //! - [`shell`]: the frame of the window: background, panels, right panel.
 //! - [`chrome`]: the title row, the sidebar and the player bar.
+//! - [`devices`]: the devices popover: outputs, Connect, listening together.
 //! - [`pages`]: what goes in the content area.
 //! - [`lab`]: applies actions to the sample model, for the design lab and tests.
 
 pub mod art;
 pub mod chrome;
+pub mod devices;
 pub mod icons;
 pub mod lab;
 pub mod layout;
