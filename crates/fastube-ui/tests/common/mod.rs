@@ -93,15 +93,11 @@ fn frame(ui: &mut egui::Ui, lab: &mut Lab) {
     lab.actions = actions;
 }
 
-/// Where the rendered pictures and their baselines live. `design/` is kept
-/// out of the repository, so the baselines are this machine's own.
+/// Where the baselines live and the renders are written. The `*.png`
+/// pictures are part of the repository; the `.new.png`, `.diff.png` and
+/// `.old.png` files the tests write next to them are not.
 fn picture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../design/snapshots")
-        .canonicalize()
-        .unwrap_or_else(|_| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../design/snapshots")
-        })
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots")
 }
 
 /// Builds the harness around `lab`, dark theme, 1200 x 780 unless said else.
@@ -171,16 +167,16 @@ pub fn expect_clean(harness: &mut Harness<'_, Lab>, name: &str) {
     );
 }
 
-/// Renders the screen and compares it with its baseline picture. Skipped
-/// where no baseline can exist: in CI, which has neither the pictures nor a
-/// GPU, and wherever `FASTUBE_NO_SNAPSHOTS` is set.
+/// Renders the screen and compares it with its baseline picture. Set
+/// `FASTUBE_NO_SNAPSHOTS` to skip the pictures where no GPU is available;
+/// the layout probe and the flows still run.
 ///
-/// A screen without a baseline is only announced: its picture is written
-/// next to where the baseline goes. Look at it, then accept it with
-/// `UPDATE_SNAPSHOTS=true`. A changed picture fails the test and leaves
-/// `.new.png` and `.diff.png` beside the baseline.
+/// A screen without a baseline is only announced: its picture is written as
+/// `name.new.png`. Look at it, then copy it over the baseline (or run once
+/// with `UPDATE_SNAPSHOTS=true`). A changed picture fails the test and
+/// leaves `.new.png` and `.diff.png` beside the baseline.
 pub fn snapshot(harness: &mut Harness<'_, Lab>, name: &str) {
-    if std::env::var_os("FASTUBE_NO_SNAPSHOTS").is_some() || std::env::var_os("CI").is_some() {
+    if std::env::var_os("FASTUBE_NO_SNAPSHOTS").is_some() {
         return;
     }
     match harness.try_snapshot(name) {

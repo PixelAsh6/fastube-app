@@ -37,6 +37,12 @@ android/.idea/
 android/*.jks
 android/keystore.properties
 
+# Screen tests: the *.png baselines are tracked, the files a test run
+# writes next to them are not
+crates/fastube-ui/tests/snapshots/*.new.png
+crates/fastube-ui/tests/snapshots/*.diff.png
+crates/fastube-ui/tests/snapshots/*.old.png
+
 # OS junk
 Thumbs.db
 desktop.ini
