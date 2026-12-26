@@ -1,5 +1,6 @@
-//! The Lucide icon font. One enum entry per glyph in
-//! `assets/fonts/icons.txt`; the font itself is the subset that script builds.
+//! The Lucide icon font, embedded whole. One enum entry per icon listed in
+//! `assets/fonts/icons.txt`. To add an icon, add its Lucide name there and a
+//! variant here that returns the matching code point; no font tooling.
 //!
 //! A glyph fills its em square, so drawing it at `size` points draws the icon
 //! `size` points wide.

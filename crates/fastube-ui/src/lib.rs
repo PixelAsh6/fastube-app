@@ -6,7 +6,7 @@
 //! the network, the audio engine or the file system.
 //!
 //! - [`theme`]: palette, type roles, sizes, and how they are installed into egui.
-//! - [`icons`]: the Lucide icon font, one enum entry per embedded glyph.
+//! - [`icons`]: the Lucide icon font, one enum entry per icon the app uses.
 //! - [`text`]: the only place text is laid out; records overflow for layout tests.
 //! - [`motion`]: easing and animators that converge exactly.
 //! - [`layout`]: grid and breakpoint rules shared by every screen.

@@ -16,13 +16,13 @@ pub const INTER_SEMIBOLD: &str = "inter_semibold";
 pub const INTER_BOLD: &str = "inter_bold";
 pub const ICONS: &str = "lucide";
 
-// Inter 4.1 (SIL OFL 1.1) and the Lucide subset (ISC); licences sit next to
-// the files in assets/fonts.
+// Inter 4.1 (SIL OFL 1.1) and the Lucide icon font (ISC), both embedded
+// unmodified; licences sit next to the files in assets/fonts.
 static INTER_REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
 static INTER_MEDIUM_TTF: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.ttf");
 static INTER_SEMIBOLD_TTF: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
 static INTER_BOLD_TTF: &[u8] = include_bytes!("../assets/fonts/Inter-Bold.ttf");
-static LUCIDE_TTF: &[u8] = include_bytes!("../assets/fonts/lucide-subset.ttf");
+static LUCIDE_TTF: &[u8] = include_bytes!("../assets/fonts/lucide.ttf");
 
 const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)

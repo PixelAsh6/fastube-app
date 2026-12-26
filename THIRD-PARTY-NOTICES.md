@@ -29,3 +29,21 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Inter
+
+The Inter typeface, version 4.1 (`crates/fastube-ui/assets/fonts/Inter-*.ttf`),
+is embedded in the `fastube-ui` crate without changes. Copyright (c) 2016 The
+Inter Project Authors (https://github.com/rsms/inter). It is licensed under the
+SIL Open Font License, Version 1.1. The full licence text is kept next to the
+font files in `crates/fastube-ui/assets/fonts/LICENSE-Inter.txt`.
+
+## Lucide
+
+The Lucide icon font, version 1.96.0
+(`crates/fastube-ui/assets/fonts/lucide.ttf`), taken from the lucide-static npm
+package (https://lucide.dev), is embedded in the `fastube-ui` crate without
+changes. Copyright (c) 2026 Lucide Icons and Contributors. It is licensed under
+the ISC License. Some of its icons derive from the Feather project (MIT). The
+full licence texts are kept next to the font file in
+`crates/fastube-ui/assets/fonts/LICENSE-lucide.txt`.
